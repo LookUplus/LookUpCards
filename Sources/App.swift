@@ -189,12 +189,14 @@ enum CardFilter: String, CaseIterable {
 }
 
 enum EditSheet: Identifiable {
-    case card(Card), benefit(Benefit), bank(BankProfile)
+    case card(Card), benefit(Benefit), bank(BankProfile), agentBatch
+    private static let agentBatchID = UUID()
     var id: UUID {
         switch self {
         case .card(let card): card.id
         case .benefit(let benefit): benefit.id
         case .bank(let profile): profile.id
+        case .agentBatch: Self.agentBatchID
         }
     }
 }
@@ -308,6 +310,8 @@ struct Dashboard: View {
         .foregroundStyle(Art.ink)
         .sheet(item: $sheet) { item in
             switch item {
+            case .agentBatch:
+                AgentBatchEditor()
             case .card(let card):
                 CardEditor(card: card, savedCards: cards) { updated, number in
                     try await library.saveCard(updated, number: number)
@@ -485,8 +489,13 @@ struct Dashboard: View {
             .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(Art.stroke, lineWidth: 1).allowsHitTesting(false) }
             Menu {
                 Button("导入 Credit Card 提醒", systemImage: "bell.badge") { Task { await library.importReminders() } }
+                    .disabled(library.previewMode)
                 Button("从 1Password 导入卡片", systemImage: "key") { Task { await library.importCards() } }
+                    .disabled(library.previewMode)
                 Button("检查 1Password 连接", systemImage: "stethoscope") { Task { await library.checkCardConnection() } }
+                    .disabled(library.previewMode)
+                Divider()
+                Button("批量编辑资料…", systemImage: "document.on.document") { sheet = .agentBatch }
                 if upcoming.contains(where: { !$0.isCondensed && $0.source?.notes.isEmpty == false }) {
                     Divider()
                     Button("批量精简待办备注…", systemImage: "text.alignleft") { batchPrompt = true }
@@ -496,7 +505,7 @@ struct Dashboard: View {
                 }
             } label: { Label("导入", systemImage: "arrow.trianglehead.clockwise") }
             .fixedSize()
-            .disabled(library.busy || library.previewMode)
+            .disabled(library.busy)
             Menu {
                 cardCreationOptions(bank: currentBank)
                 Divider()

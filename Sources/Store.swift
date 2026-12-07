@@ -385,16 +385,20 @@ final class CardLibrary: ObservableObject {
         try commit(next)
     }
 
-    func saveBenefit(_ updated: Benefit, publish: Bool) async throws {
-        if publish && busy { throw RemindersBridgeError.writeInProgress }
+    nonisolated static func editedBenefit(_ updated: Benefit, replacing old: Benefit?) -> Benefit {
         var benefit = updated
-        let old = data.benefits.first(where: { $0.id == updated.id })
         if let old, old.title != benefit.title { benefit.reminderTitle = nil }
         let changedTime = old?.schedule.date != benefit.schedule.date || old?.schedule.hasTime != benefit.schedule.hasTime
         if changedTime { benefit.schedule.components = nil }
         benefit.detailsEdited = old?.details != benefit.details || (old?.detailsEdited ?? false)
         benefit.localScheduleOverride = benefit.source != nil && (old?.schedule != benefit.schedule || benefit.localScheduleOverride)
         benefit.localTitleOverride = benefit.source != nil && (old?.title != benefit.title || benefit.localTitleOverride)
+        return benefit
+    }
+
+    func saveBenefit(_ updated: Benefit, publish: Bool) async throws {
+        if publish && busy { throw RemindersBridgeError.writeInProgress }
+        var benefit = Self.editedBenefit(updated, replacing: data.benefits.first { $0.id == updated.id })
         try setBenefit(benefit)
         if publish && !previewMode {
             busy = true
