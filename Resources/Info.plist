@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>LookUp Cards</string>
+<key>CFBundleDisplayName</key><string>LookUp Cards</string>
+<key>CFBundleExecutable</key><string>LookUpCards</string>
+<key>CFBundleIdentifier</key><string>com.lookuplus.lookupcards</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.10.0</string>
+<key>CFBundleVersion</key><string>31</string>
+<key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSRemindersUsageDescription</key><string>读取 Credit Card 清单，按你的操作创建、更新或删除关联提醒。</string>
+<key>NSRemindersFullAccessUsageDescription</key><string>读取 Credit Card 清单，按你的操作创建、更新或删除关联提醒。</string>
+<key>NSAppDataUsageDescription</key><string>从 1Password 导入卡片时，官方 CLI 需要连接到已登录的 1Password 桌面端。</string>
+<key>NSLocalNetworkUsageDescription</key><string>接收同一局域网内的付款截图和消费记录，或显示你选定的消费进度快照。</string>
+<key>NSAppleEventsUsageDescription</key><string>将你选定的权益写入备忘录的「银行」文件夹，并按匹配码更新同一条笔记。</string>
+<key>CFBundleURLTypes</key><array><dict>
+<key>CFBundleURLName</key><string>com.lookuplus.lookupcards.benefit</string>
+<key>CFBundleURLSchemes</key><array><string>lookupcards-project</string></array>
+<key>CFBundleTypeRole</key><string>Viewer</string>
+</dict></array>
+<key>CFBundleIconFile</key><string>AppIcon.icns</string>
+</dict></plist>

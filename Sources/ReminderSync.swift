@@ -1,0 +1,147 @@
+import Foundation
+
+struct ReminderAgenda {
+    struct Series {
+        let first: Benefit
+        let continuation: Benefit
+        let firstOccurrences: Int
+    }
+
+    let upcoming: [Benefit]
+    let seriesByFirstID: [UUID: Series]
+    let continuationIDs: Set<UUID>
+
+    init(_ benefits: [Benefit]) {
+        let pending = benefits.filter { !$0.isCompleted }
+        let linked = pending.compactMap { benefit -> (UUID, Benefit)? in
+            guard benefit.sourceUnavailable != true, !benefit.localScheduleOverride,
+                  let id = benefit.source?.linkedBenefitID, benefit.schedule.date != nil else { return nil }
+            return (id, benefit)
+        }
+        let eligible = Dictionary(grouping: linked, by: \.0)
+        var seriesByFirstID: [UUID: Series] = [:]
+        var continuationIDs = Set<UUID>()
+        for group in eligible.values {
+            let members = group.map(\.1)
+            guard let series = Self.makeSeries(members) else { continue }
+            seriesByFirstID[series.first.id] = series
+            continuationIDs.formUnion(members.map(\.id).filter { $0 != series.first.id })
+        }
+        upcoming = pending.filter { !continuationIDs.contains($0.id) }
+        self.seriesByFirstID = seriesByFirstID
+        self.continuationIDs = continuationIDs
+    }
+
+    private static func makeSeries(_ members: [Benefit]) -> Series? {
+        let repeating = members.filter { !$0.schedule.repeatRules.isEmpty }
+        guard members.count > 1, repeating.count == 1, let continuation = repeating.first,
+              let series = continuation.source, let due = series.dueDateComponents, let day = due.day,
+              (1...28).contains(day), series.recurrence.count == 1, let rule = series.recurrence.first,
+              rule.period == .monthly, rule.interval > 0,
+              rule.monthDays.isEmpty || rule.monthDays == [day],
+              rule.weekdays.isEmpty, rule.months.isEmpty, rule.yearWeeks.isEmpty,
+              rule.yearDays.isEmpty, rule.positions.isEmpty else { return nil }
+
+        let ordered = members.sorted { ($0.schedule.date ?? .distantFuture) < ($1.schedule.date ?? .distantFuture) }
+        guard ordered.last?.id == continuation.id, let first = ordered.first else { return nil }
+        for (current, next) in zip(ordered, ordered.dropFirst()) {
+            guard let original = current.source, original.recurrence.isEmpty,
+                  original.title == series.title, original.notes == series.notes, original.url == series.url,
+                  original.priority == series.priority, original.alarms == series.alarms,
+                  current.title == continuation.title, current.details == continuation.details,
+                  current.cardID == continuation.cardID, current.bank == continuation.bank,
+                  current.category == continuation.category, current.renewal == continuation.renewal,
+                  current.target == continuation.target, current.progress == continuation.progress,
+                  current.progressUnit == continuation.progressUnit,
+                  let start = original.dueDateComponents, let following = next.source?.dueDateComponents,
+                  follows(start, following, interval: rule.interval) else { return nil }
+        }
+        return Series(first: first, continuation: continuation, firstOccurrences: ordered.count - 1)
+    }
+
+    private static func follows(_ first: DateComponents, _ next: DateComponents, interval: Int) -> Bool {
+        guard let firstYear = first.year, let firstMonth = first.month,
+              let nextYear = next.year, let nextMonth = next.month,
+              first.day == next.day, first.hour == next.hour, first.minute == next.minute,
+              first.second == next.second,
+              (first.timeZone ?? first.calendar?.timeZone) == (next.timeZone ?? next.calendar?.timeZone) else { return false }
+        return (nextYear - firstYear) * 12 + nextMonth - firstMonth == interval
+    }
+}
+
+extension Library {
+    @MainActor
+    func reconciling(_ snapshots: [ReminderSnapshot]) -> Library {
+        var next = self
+        let byReminderID = benefits.indices.reduce(into: [String: Int]()) { indices, index in
+            if let id = benefits[index].reminderID { indices[id] = index }
+        }
+        let byBenefitID = benefits.indices.reduce(into: [UUID: Int]()) { indices, index in
+            indices[benefits[index].id] = index
+        }
+        var matched = Set<Int>()
+        var unmatched: [ReminderSnapshot] = []
+
+        // Reserve every exact match before considering links shared by recurring occurrences.
+        for source in snapshots {
+            if let index = byReminderID[source.id] {
+                matched.insert(index)
+                CardLibrary.apply(source, to: &next.benefits[index], cards: cards)
+            } else {
+                unmatched.append(source)
+            }
+        }
+
+        for source in unmatched {
+            let link = source.linkedBenefitID
+            let candidates = benefits.indices.filter { index in
+                let old = benefits[index]
+                guard !matched.contains(index) else { return false }
+                if old.source == nil { return old.id == link }
+                guard old.source?.dueDate == source.dueDate else { return false }
+                if let link, old.id == link || old.source?.linkedBenefitID == link { return true }
+                return source.externalID?.isEmpty == false && old.source?.externalID == source.externalID
+            }
+            if candidates.count == 1, let index = candidates.first {
+                matched.insert(index)
+                CardLibrary.apply(source, to: &next.benefits[index], cards: cards)
+                continue
+            }
+
+            let title = source.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            var benefit = Benefit(title: title.isEmpty ? "无标题提醒" : title,
+                                  category: .infer(title), sourceTitle: source.title)
+            if let link {
+                if let index = byBenefitID[link] {
+                    let template = next.benefits[index]
+                    benefit.title = template.title
+                    benefit.sourceTitle = template.sourceTitle
+                    benefit.details = template.details
+                    benefit.detailsEdited = template.detailsEdited
+                    benefit.archiveNotes = template.archiveNotes
+                    benefit.archiveTitle = template.archiveTitle
+                    benefit.bank = template.bank
+                    benefit.cardID = template.cardID
+                    benefit.category = template.category
+                    benefit.isCondensed = template.isCondensed
+                    benefit.reminderTitle = template.reminderTitle
+                    benefit.renewal = template.renewal
+                    benefit.target = template.target
+                    benefit.progressUnit = template.progressUnit
+                } else if !next.benefits.contains(where: { $0.id == link }) {
+                    benefit.id = link
+                }
+            }
+            CardLibrary.apply(source, to: &benefit, cards: cards)
+            next.benefits.append(benefit)
+        }
+
+        for index in benefits.indices where benefits[index].reminderID != nil && !matched.contains(index) {
+            next.benefits[index].sourceUnavailable = true
+        }
+        next.removeUnavailableMonthlyReviews()
+        next.activeImported = snapshots.lazy.filter { !$0.isCompleted }.count
+        next.completeImported = snapshots.count - next.activeImported
+        return next
+    }
+}

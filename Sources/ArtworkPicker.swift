@@ -1,0 +1,50 @@
+import AppKit
+import ImageIO
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct ArtworkPicker: View {
+    @Binding var artwork: Data?
+    let label: String
+    let maxDimension: Int
+    @State private var choosing = false
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                if let artwork, let image = NSImage(data: artwork) {
+                    Image(nsImage: image).resizable().scaledToFit().frame(width: 58, height: 37)
+                        .clipShape(RoundedRectangle(cornerRadius: 6)).accessibilityHidden(true)
+                }
+                Button(artwork == nil ? "选择\(label)…" : "更换\(label)…", systemImage: "photo") { choosing = true }
+                if artwork != nil {
+                    Button("移除\(label)", role: .destructive) { artwork = nil; error = nil }
+                }
+            }
+            if let error { Text(error).font(.caption).foregroundStyle(Art.warmInk) }
+        }
+        .fileImporter(isPresented: $choosing, allowedContentTypes: [.image]) { result in
+            do {
+                artwork = try Self.read(try result.get(), maxDimension: maxDimension)
+                error = nil
+            } catch {
+                self.error = "无法读取图片。请选择可打开的 PNG、JPEG 或其他常见图像。"
+            }
+        }
+    }
+
+    private static func read(_ url: URL, maxDimension: Int) throws -> Data {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let options = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                       kCGImageSourceCreateThumbnailWithTransform: true,
+                       kCGImageSourceThumbnailMaxPixelSize: maxDimension] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options),
+              let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return data
+    }
+}
