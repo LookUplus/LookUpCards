@@ -8,22 +8,25 @@ struct CardEditor: View {
     @State private var numberAction: NumberAction = .keep
     @State private var error: String?
     @State private var saving = false
+    @State private var choosingArtwork = false
     @FocusState private var focus: Field?
 
     private let existing: Bool
     private let canEditTail: Bool
+    private let savedCards: [Card]
     private let onSave: (Card, String?) async throws -> Void
 
     private enum Field { case name, number, tail }
     private enum NumberAction { case keep, replace, clear }
 
-    init(card: Card, onSave: @escaping (Card, String?) async throws -> Void) {
+    init(card: Card, savedCards: [Card], onSave: @escaping (Card, String?) async throws -> Void) {
         var draft = card
         draft.bank = BankBrand.displayName(for: card.bank)
         _draft = State(initialValue: draft)
         _limitDraft = State(initialValue: card.limit ?? "")
         existing = !card.name.isEmpty
         canEditTail = card.lastFour.isEmpty || card.tailOnly == true
+        self.savedCards = savedCards
         self.onSave = onSave
     }
 
@@ -76,6 +79,9 @@ struct CardEditor: View {
         .frame(width: 560, height: 570)
         .background(Art.sidebar)
         .task { if !existing { focus = .name } }
+        .sheet(isPresented: $choosingArtwork) {
+            CardArtworkChooser(card: draft, savedCards: savedCards, apply: applyArtwork)
+        }
     }
 
     private var numberAndExpiry: some View {
@@ -130,28 +136,39 @@ struct CardEditor: View {
         }
     }
 
-    @ViewBuilder private var cardArtwork: some View {
-        let choices = CardArtwork.choices(for: draft).filter { $0.image != nil }
-        EditorField(title: "卡面") {
-            if draft.customArtwork == nil && !choices.isEmpty {
-                HStack(alignment: .center, spacing: 12) {
-                    Picker("卡面", selection: $draft.artworkID) {
-                        Text("自动匹配").tag(nil as Int?)
-                        Text("通用卡面").tag(Optional(CardArtwork.genericID))
-                        ForEach(choices) { item in Text(item.name).tag(Optional(item.id)) }
-                    }
-                    .labelsHidden()
-                    if let artwork = CardArtwork.matching(draft) {
-                        CardArtworkImage(artwork: artwork)
-                            .frame(width: 64, height: 40)
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
-                    }
-                    if choices.contains(where: { $0.catalogLink != nil }) {
-                        Link("卡面图库", destination: CardArtwork.sourceURL).font(.caption)
+    private var cardArtwork: some View {
+        let custom = draft.customArtwork.flatMap(NSImage.init(data:))
+        let builtIn = custom == nil ? CardArtwork.matching(draft) : nil
+        let title = custom != nil ? (draft.customArtworkSource == .cardentify ? "Cardentify 卡面" : "自定义卡面")
+            : builtIn?.name ?? "通用卡面"
+        return EditorField(title: "卡面") {
+            HStack(spacing: 11) {
+                Group {
+                    if let image = custom ?? builtIn?.image {
+                        Image(nsImage: image).resizable().scaledToFit()
+                    } else {
+                        Image(systemName: "creditcard").font(.title3).foregroundStyle(Art.muted)
                     }
                 }
+                .frame(width: 78, height: 49).background(Art.canvas, in: RoundedRectangle(cornerRadius: 7))
+                .clipShape(RoundedRectangle(cornerRadius: 7)).accessibilityHidden(true)
+                Text(title).font(.callout.weight(.medium)).lineLimit(1)
+                Spacer(minLength: 6)
+                Button("选择卡面…", systemImage: "photo.on.rectangle") { choosingArtwork = true }
             }
-            ArtworkPicker(artwork: $draft.customArtwork, label: "自定义卡面", maxDimension: 960)
+        }
+    }
+
+    private func applyArtwork(_ selection: CardArtworkSelection) {
+        switch selection {
+        case .builtIn(let id):
+            draft.artworkID = id
+            draft.customArtwork = nil
+            draft.customArtworkSource = nil
+        case .image(let data, let source):
+            draft.artworkID = nil
+            draft.customArtwork = data
+            draft.customArtworkSource = source
         }
     }
 

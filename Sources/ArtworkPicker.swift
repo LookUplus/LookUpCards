@@ -26,7 +26,7 @@ struct ArtworkPicker: View {
         }
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.image]) { result in
             do {
-                artwork = try Self.read(try result.get(), maxDimension: maxDimension)
+                artwork = try ArtworkImage.png(ArtworkImage.read(try result.get(), maxDimension: maxDimension))
                 error = nil
             } catch {
                 self.error = "无法读取图片。请选择可打开的 PNG、JPEG 或其他常见图像。"
@@ -34,17 +34,36 @@ struct ArtworkPicker: View {
         }
     }
 
-    private static func read(_ url: URL, maxDimension: Int) throws -> Data {
+}
+
+enum ArtworkImage {
+    static func read(_ url: URL, maxDimension: Int) throws -> CGImage {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return try thumbnail(CGImageSourceCreateWithURL(url as CFURL, nil), maxDimension: maxDimension)
+    }
+
+    static func read(_ data: Data, maxDimension: Int) throws -> CGImage {
+        try thumbnail(CGImageSourceCreateWithData(data as CFData, nil), maxDimension: maxDimension)
+    }
+
+    private static func thumbnail(_ source: CGImageSource?, maxDimension: Int) throws -> CGImage {
         let options = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                        kCGImageSourceCreateThumbnailWithTransform: true,
                        kCGImageSourceThumbnailMaxPixelSize: maxDimension] as CFDictionary
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options),
-              let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+        guard let source, let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        return data
+        return image
+    }
+
+    static func png(_ image: CGImage) throws -> Data {
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { throw CocoaError(.fileWriteUnknown) }
+        return data as Data
     }
 }

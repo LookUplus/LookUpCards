@@ -309,7 +309,7 @@ struct Dashboard: View {
         .sheet(item: $sheet) { item in
             switch item {
             case .card(let card):
-                CardEditor(card: card) { updated, number in
+                CardEditor(card: card, savedCards: cards) { updated, number in
                     try await library.saveCard(updated, number: number)
                     showCard(updated)
                 }
@@ -1215,12 +1215,13 @@ extension Dashboard {
         let visible = revealedNumber ?? masked
         let custom = card.customArtwork.flatMap(NSImage.init(data:))
         let artwork = custom == nil ? CardArtwork.matching(card) : nil
+        let sourceURL = custom != nil && card.customArtworkSource == .cardentify ? CardArtwork.sourceURL : artwork?.catalogLink
         return VStack(alignment: .leading, spacing: 12) {
             if let custom {
                 Image(nsImage: custom).resizable().scaledToFit()
                     .clipShape(RoundedRectangle(cornerRadius: 13))
                     .frame(maxWidth: .infinity, maxHeight: 174)
-                    .accessibilityLabel("自定义卡面")
+                    .accessibilityLabel(card.customArtworkSource == .cardentify ? "Cardentify 卡面" : "自定义卡面")
             } else if let artwork, artwork.image != nil {
                 CardArtworkImage(artwork: artwork)
                     .clipShape(RoundedRectangle(cornerRadius: 13))
@@ -1239,12 +1240,12 @@ extension Dashboard {
                         .font(.caption).foregroundStyle(Art.muted).lineLimit(1)
                 }
                 Spacer(minLength: 4)
-                if let artwork, let url = artwork.catalogLink {
-                    Link(destination: url) {
+                if let sourceURL {
+                    Link(destination: sourceURL) {
                         Image(systemName: "arrow.up.right.square").font(.callout)
                     }
-                    .accessibilityLabel("卡面来源 Cardentify，\(artwork.source)")
-                    .help("Cardentify · \(artwork.source)")
+                    .accessibilityLabel("卡面来源 Cardentify")
+                    .help(artwork.map { "Cardentify · \($0.source)" } ?? "打开 Cardentify 官网")
                 }
             }
             HStack(spacing: 7) {

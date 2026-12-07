@@ -23,6 +23,7 @@ struct Card: Identifiable, Codable, Equatable {
     var creditLimit: String?
     var tailOnly: Bool?
     var customArtwork: Data?
+    var customArtworkSource: CardArtworkSource?
 
     // Existing records and 1Password's Credit Card category use the credit default.
     var kind: CardKind { type ?? .credit }
