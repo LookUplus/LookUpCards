@@ -1,0 +1,411 @@
+import Foundation
+
+struct MileageComparison: Codable, Equatable {
+    var annualSpend: Double = 120_000
+    var maximumSpend: Double = 600_000
+    var plans: [MileagePlan] = []
+}
+
+struct MileageAnnualFee: Codable, Equatable {
+    enum Method: String, CaseIterable, Codable, Identifiable {
+        case fixed = "刚性年费"
+        case spend = "消费金额达标"
+        case points = "积分抵扣"
+        case purchases = "消费笔数达标"
+
+        var id: Self { self }
+    }
+
+    var method = Method.fixed
+    var cash: Double = 0
+    var spend: Double = 0
+    var points: Double = 0
+    var copay: Double = 0
+    var purchaseTarget = 0
+    var expectedPurchases = 0
+
+    func charge(spend annualSpend: Double, points earned: Double) -> (cash: Double, points: Double) {
+        switch method {
+        case .fixed:
+            (cash, 0)
+        case .spend:
+            (annualSpend >= spend ? 0 : cash, 0)
+        case .points:
+            earned + 0.000_000_1 >= points ? (copay, points) : (cash, 0)
+        case .purchases:
+            (expectedPurchases >= purchaseTarget ? 0 : cash, 0)
+        }
+    }
+
+    var problem: String? {
+        guard MileageInput.amount.contains(cash) else { return "请填写有效的年费金额。" }
+        switch method {
+        case .spend where !MileageInput.amount.contains(spend) || spend <= 0:
+            return "请填写大于零的免年费消费金额。"
+        case .points where !MileageInput.points.contains(points) || points <= 0 || !MileageInput.amount.contains(copay) || copay > cash:
+            return "请填写抵扣所需积分，兑换时补付的金额不能超过原年费。"
+        case .purchases where purchaseTarget <= 0 || expectedPurchases < 0:
+            return "请核对年费达标笔数和预计消费笔数。"
+        default:
+            return nil
+        }
+    }
+}
+
+struct MileageBonusTier: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var through: Double = 0
+    var pointsPerYuan: Double = 0
+}
+
+struct MileageEarning: Codable, Equatable {
+    var basePointsPerYuan: Double = 1
+    var bonusTiers: [MileageBonusTier] = []
+    var bonusMonthlyLimit: Double = 0
+
+    func monthlyBonus(for spend: Double) -> Double {
+        var points: Double = 0
+        var lower: Double = 0
+        for tier in bonusTiers {
+            let upper = tier.through == 0 ? spend : min(spend, tier.through)
+            points += max(0, upper - lower) * tier.pointsPerYuan
+            if tier.through == 0 || upper == spend { break }
+            lower = upper
+        }
+        return bonusMonthlyLimit == 0 ? points : min(points, bonusMonthlyLimit)
+    }
+
+    var monthlyBoundaries: [Double] {
+        var boundaries = bonusTiers.map(\.through).filter { $0 > 0 }
+        if bonusMonthlyLimit > 0 {
+            var lower: Double = 0
+            var points: Double = 0
+            for tier in bonusTiers {
+                let next = tier.through == 0 ? .infinity : points + (tier.through - lower) * tier.pointsPerYuan
+                if next >= bonusMonthlyLimit && tier.pointsPerYuan > 0 {
+                    boundaries.append(lower + (bonusMonthlyLimit - points) / tier.pointsPerYuan)
+                    break
+                }
+                if tier.through == 0 { break }
+                lower = tier.through
+                points = next
+            }
+        }
+        return boundaries
+    }
+
+    var problem: String? {
+        guard MileageInput.rate.contains(basePointsPerYuan), MileageInput.points.contains(bonusMonthlyLimit),
+              bonusTiers.allSatisfy({ MileageInput.amount.contains($0.through) && MileageInput.rate.contains($0.pointsPerYuan) })
+        else { return "请核对基础发分、奖励倍数和月度奖励上限。" }
+        let finiteEnds = bonusTiers.map(\.through).filter { $0 > 0 }
+        guard zip(finiteEnds, finiteEnds.dropFirst()).allSatisfy({ $0.0 < $0.1 }),
+              bonusTiers.dropLast().allSatisfy({ $0.through > 0 })
+        else { return "月消费分档必须从小到大排列，只有最后一档可以不限金额。" }
+        return nil
+    }
+}
+
+struct MileagePointsPackage: Codable, Equatable {
+    enum Billing: String, CaseIterable, Codable, Identifiable {
+        case monthly = "按月购买"
+        case once = "一次付费"
+        var id: Self { self }
+    }
+
+    var enabled = false
+    var billing = Billing.monthly
+    var price: Double = 0
+    var months = 12
+    var eligiblePercent: Double = 100
+    var extraPointsPerYuan: Double = 0
+    var monthlyLimit: Double = 0
+
+    var annualCost: Double { enabled ? price * (billing == .monthly ? Double(months) : 1) : 0 }
+    private var rate: Double { extraPointsPerYuan * eligiblePercent / 100 }
+
+    func annualPoints(monthlySpend: Double) -> Double {
+        guard enabled else { return 0 }
+        let monthly = monthlySpend * rate
+        return Double(months) * (monthlyLimit == 0 ? monthly : min(monthly, monthlyLimit))
+    }
+
+    var capMonthlySpend: Double? {
+        enabled && monthlyLimit > 0 && rate > 0 ? monthlyLimit / rate : nil
+    }
+
+    var problem: String? {
+        guard enabled else { return nil }
+        guard MileageInput.amount.contains(price), (1...12).contains(months), (0...100).contains(eligiblePercent),
+              MileageInput.rate.contains(extraPointsPerYuan), MileageInput.points.contains(monthlyLimit)
+        else { return "请核对积分包的价格、生效月数、合格渠道占比和发分规则。" }
+        return nil
+    }
+}
+
+struct MileageRedemption: Codable, Equatable {
+    enum ThresholdUnit: String, CaseIterable, Codable, Identifiable {
+        case miles = "里程"
+        case points = "积分"
+        var id: Self { self }
+    }
+
+    var tiered = false
+    var pointsPerMile: Double = 50
+    var firstLimit: Double = 10_000
+    var thresholdUnit = ThresholdUnit.miles
+    var laterPointsPerMile: Double = 0
+    var annualMileLimit: Double = 0
+    var step: Int = 0
+
+    private var firstPoints: Double {
+        thresholdUnit == .points ? firstLimit : firstLimit * pointsPerMile
+    }
+
+    func potentialMiles(from points: Double) -> Double {
+        let first = tiered ? min(points, firstPoints) : points
+        let later = tiered && laterPointsPerMile > 0 ? max(0, points - first) / laterPointsPerMile : 0
+        let miles = first / pointsPerMile + later
+        return annualMileLimit > 0 ? min(miles, annualMileLimit) : miles
+    }
+
+    func usableMiles(_ miles: Double) -> Double {
+        guard step > 0 else { return miles }
+        let unit = Double(step)
+        return floor((miles + 0.000_000_1) / unit) * unit
+    }
+
+    var pointsBoundaries: [Double] {
+        var values = tiered ? [firstPoints] : []
+        if annualMileLimit > 0 {
+            let firstMiles = tiered ? firstPoints / pointsPerMile : .infinity
+            if annualMileLimit <= firstMiles {
+                values.append(annualMileLimit * pointsPerMile)
+            } else if laterPointsPerMile > 0 {
+                values.append(firstPoints + (annualMileLimit - firstMiles) * laterPointsPerMile)
+            }
+        }
+        return values
+    }
+
+    var problem: String? {
+        guard MileageInput.ratio.contains(pointsPerMile), MileageInput.points.contains(annualMileLimit),
+              (0...1_000_000).contains(step)
+        else { return "请填写大于零的兑换比例，并核对兑换上限和起兑单位。" }
+        if tiered && (!MileageInput.points.contains(firstLimit) || firstLimit <= 0 ||
+                      !(laterPointsPerMile == 0 || MileageInput.ratio.contains(laterPointsPerMile))) {
+            return "请核对首档的上限和后续兑换比例。"
+        }
+        return nil
+    }
+}
+
+enum MileagePerkKind: String, CaseIterable, Codable, Identifiable {
+    case transfer = "接送机"
+    case lounge = "贵宾厅（航站楼内）"
+    case terminal = "贵宾楼（独立于航站楼）"
+    case custom = "其他权益"
+
+    var id: Self { self }
+    var icon: String {
+        switch self {
+        case .transfer: "car.side"
+        case .lounge: "chair.lounge"
+        case .terminal: "building.2"
+        case .custom: "gift"
+        }
+    }
+}
+
+struct MileagePerk: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var kind: MileagePerkKind
+    var name = ""
+    var uses = 1
+    var valuePerUse: Double = 0
+    var qualifyingSpend: Double = 0
+
+    var title: String { kind == .custom && !name.isEmpty ? name : kind.rawValue }
+    var value: Double { Double(uses) * valuePerUse }
+}
+
+struct MileageRuleSource: Codable, Equatable, Identifiable {
+    var title: String
+    var url: URL
+    var id: URL { url }
+}
+
+struct MileagePlan: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var title = ""
+    var earningCardID: UUID?
+    var redemptionCardID: UUID?
+    var bank = ""
+    var annualFee = MileageAnnualFee()
+    var earning = MileageEarning()
+    var package = MileagePointsPackage()
+    var redemption = MileageRedemption()
+    var valuePerTenThousand: Double = 600
+    var paymentFeePercent: Double = 0
+    var perks: [MileagePerk] = []
+    var notes = ""
+    var sources: [MileageRuleSource] = []
+
+    var problem: String? {
+        guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "请填写方案名称。" }
+        guard MileageInput.amount.contains(valuePerTenThousand), (0...100).contains(paymentFeePercent)
+        else { return "请核对每万里程价值和手续费比例。" }
+        if let problem = annualFee.problem ?? earning.problem ?? package.problem ?? redemption.problem { return problem }
+        if perks.contains(where: { !(0...10_000).contains($0.uses) || !MileageInput.amount.contains($0.valuePerUse)
+            || !MileageInput.amount.contains($0.qualifyingSpend) }) {
+            return "请核对权益次数、单次价值和达标金额。"
+        }
+        return nil
+    }
+
+    func points(at spend: Double) -> Double {
+        let monthlySpend = spend / 12
+        return spend * earning.basePointsPerYuan + 12 * earning.monthlyBonus(for: monthlySpend)
+            + package.annualPoints(monthlySpend: monthlySpend)
+    }
+
+    func estimate(at spend: Double) -> MileageEstimate {
+        let earned = points(at: spend)
+        let fee = annualFee.charge(spend: spend, points: earned)
+        let rawMiles = redemption.potentialMiles(from: max(0, earned - fee.points))
+        let miles = redemption.usableMiles(rawMiles)
+        return MileageEstimate(spend: spend, points: earned, feePoints: fee.points, rawMiles: rawMiles, miles: miles,
+                               mileageValue: miles * valuePerTenThousand / 10_000,
+                               perksValue: perks.filter { spend >= $0.qualifyingSpend }.reduce(0) { $0 + $1.value },
+                               annualFee: fee.cash, packageCost: package.annualCost, paymentFee: spend * paymentFeePercent / 100)
+    }
+
+    func boundaries(through maximum: Double) -> [Double] {
+        var earningEnds = earning.monthlyBoundaries.map { $0 * 12 }
+        if let cap = package.capMonthlySpend { earningEnds.append(cap * 12) }
+        let earningSpans = Set(earningEnds.filter { $0 > 0 && $0 < maximum } + [0, maximum]).sorted()
+        var amounts = earningSpans + perks.map(\.qualifyingSpend)
+        if annualFee.method == .spend { amounts.append(annualFee.spend) }
+        var pointThresholds = redemption.pointsBoundaries
+        if annualFee.method == .points {
+            pointThresholds += [annualFee.points] + redemption.pointsBoundaries.map { $0 + annualFee.points }
+        }
+        for threshold in pointThresholds {
+            for (lo, hi) in zip(earningSpans, earningSpans.dropFirst()) {
+                let lowerPoints = points(at: lo)
+                let upperPoints = points(at: hi)
+                guard lowerPoints < threshold, threshold <= upperPoints else { continue }
+                amounts.append(lo + (threshold - lowerPoints) / (upperPoints - lowerPoints) * (hi - lo))
+                break
+            }
+        }
+        return Set(amounts.filter { $0 >= 0 && $0 <= maximum }).sorted()
+    }
+}
+
+enum MileageInput {
+    static let amount: ClosedRange<Double> = 0...100_000_000
+    static let points: ClosedRange<Double> = 0...1_000_000_000_000
+    static let rate: ClosedRange<Double> = 0...1_000
+    static let ratio: ClosedRange<Double> = 0.01...1_000_000
+}
+
+struct MileageEstimate {
+    let spend: Double
+    let points: Double
+    let feePoints: Double
+    let rawMiles: Double
+    let miles: Double
+    let mileageValue: Double
+    let perksValue: Double
+    let annualFee: Double
+    let packageCost: Double
+    let paymentFee: Double
+
+    var cost: Double { annualFee + packageCost + paymentFee }
+    var net: Double { mileageValue + perksValue - cost }
+    var netWithoutPerks: Double { mileageValue - cost }
+}
+
+struct MileageAnalysis {
+    private static let tolerance = 0.000_001
+    private(set) var firstBreakEven: Double?
+    private(set) var lastBreakEven: Double?
+    private(set) var best: MileageEstimate
+    let boundaries: [Double]
+
+    init(plan: MileagePlan, maximum: Double) {
+        boundaries = plan.boundaries(through: maximum)
+        best = plan.estimate(at: 0)
+        // Fee waivers and benefits can change abruptly. Evaluate the right-hand
+        // value at each boundary separately from the segment before it.
+        for (start, end) in zip(boundaries, boundaries.dropFirst()) {
+            let lower = start
+            let upper = end - min(0.000_01, (end - start) / 2)
+            analyze(plan: plan, lower: lower, upper: upper)
+        }
+        record(plan: plan, start: maximum, end: maximum, startNet: plan.estimate(at: maximum).net, endNet: plan.estimate(at: maximum).net)
+    }
+
+    private mutating func considerBest(_ candidate: MileageEstimate) {
+        if candidate.net > best.net + Self.tolerance { best = candidate }
+    }
+
+    private mutating func record(plan: MileagePlan, start: Double, end: Double, startNet: Double, endNet: Double) {
+        considerBest(plan.estimate(at: start))
+        considerBest(plan.estimate(at: end))
+        let loWins = startNet >= -Self.tolerance
+        let hiWins = endNet >= -Self.tolerance
+        guard loWins || hiWins else { return }
+        let crossing = loWins == hiWins ? start : start + (end - start) * -startNet / (endNet - startNet)
+        let lo = loWins ? start : crossing
+        let hi = hiWins ? end : crossing
+        // Zero spend itself is not a break-even point when the first positive
+        // spend immediately incurs a loss.
+        guard hi >= 0.01 || (lo == 0 && startNet > Self.tolerance) else { return }
+        firstBreakEven = min(firstBreakEven ?? lo, lo)
+        lastBreakEven = max(lastBreakEven ?? hi, hi)
+    }
+
+    private mutating func analyze(plan: MileagePlan, lower: Double, upper: Double) {
+        let start = plan.estimate(at: lower)
+        let end = plan.estimate(at: upper)
+        let step = Double(plan.redemption.step)
+        let gain = end.rawMiles - start.rawMiles
+        guard step > 0, upper > lower, gain > Self.tolerance else {
+            record(plan: plan, start: lower, end: upper, startNet: start.net, endNet: end.net)
+            return
+        }
+
+        let slope = gain / (upper - lower)
+        let unitValue = plan.valuePerTenThousand / 10_000
+        let feeRate = plan.paymentFeePercent / 100
+        let firstBlock = floor(start.miles / step)
+        let lastBlock = floor(end.miles / step)
+        func spend(for block: Double) -> Double {
+            lower + (block * step - start.rawMiles) / slope
+        }
+
+        // Net value at the start of each complete redemption block is linear
+        // in its index. Evaluate the ends and the blocks around the zero
+        // crossing without walking every redemption in a large spending range.
+        var candidates = [firstBlock, firstBlock + 1, lastBlock]
+        if firstBlock < lastBlock {
+            let change = step * (unitValue - feeRate / slope)
+            if abs(change) > Self.tolerance {
+                let block = firstBlock + 1
+                let firstNet = block * step * unitValue + start.perksValue
+                    - start.cost - (spend(for: block) - lower) * feeRate
+                let crossing = block - firstNet / change
+                candidates += [floor(crossing) - 1, floor(crossing), ceil(crossing), ceil(crossing) + 1]
+            }
+        }
+        for block in Set(candidates).sorted() where block >= firstBlock && block <= lastBlock {
+            let from = max(lower, min(upper, spend(for: block)))
+            let to = min(upper, spend(for: block + 1))
+            guard to >= from else { continue }
+            let net = block * step * unitValue + start.perksValue - start.cost - (from - lower) * feeRate
+            record(plan: plan, start: from, end: to, startNet: net, endNet: net - (to - from) * feeRate)
+        }
+    }
+}

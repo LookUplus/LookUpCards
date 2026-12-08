@@ -153,13 +153,14 @@ private struct CardNetworkBadge: View {
 }
 
 enum WorkspacePage: Hashable {
-    case overview, cards, spending, benefits, history, bank(String)
+    case overview, cards, spending, mileage, benefits, history, bank(String)
 
     var title: String {
         switch self {
         case .overview: "权益概览"
         case .cards: "我的卡片"
         case .spending: "月度消费"
+        case .mileage: "里程回本"
         case .benefits: "权益与提醒"
         case .history: "已完成"
         case .bank(let bank): bank
@@ -402,6 +403,7 @@ struct Dashboard: View {
             nav(.overview, icon: "rectangle.grid.2x2")
             nav(.cards, icon: "creditcard", count: cards.count)
             nav(.spending, icon: "chart.bar.xaxis")
+            nav(.mileage, icon: "airplane")
             nav(.benefits, icon: "bell", count: upcoming.count)
             nav(.history, icon: "checkmark.circle")
             if !banks.isEmpty {
@@ -532,6 +534,7 @@ struct Dashboard: View {
             case .overview: overview
             case .cards: cardPage
             case .spending: SpendingView(month: $spendMonth, cardID: $spendCardID)
+            case .mileage: MileageComparisonView()
             case .benefits: benefitPage(completed: false)
             case .history: benefitPage(completed: true)
             case .bank(let bank): bankPage(bank)

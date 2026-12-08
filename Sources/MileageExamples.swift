@@ -1,0 +1,86 @@
+import Foundation
+
+enum MileageExamples {
+    static func comparison(cards: [Card]) -> MileageComparison {
+        MileageComparison(plans: [citic(cards), industrial(cards), agricultural(cards)])
+    }
+
+    private static func card(in cards: [Card], bank: String, containing word: String, network: String? = nil) -> Card? {
+        cards.first {
+            $0.kind == .credit && BankBrand.match($0.bank)?.id == bank &&
+                $0.name.localizedCaseInsensitiveContains(word) && (network == nil || $0.network == network)
+        }
+    }
+
+    private static func citic(_ cards: [Card]) -> MileagePlan {
+        let yue = card(in: cards, bank: "citic", containing: "悦卡")
+        let safari = card(in: cards, bank: "citic", containing: "Safari")
+        let limit = SpendMoney.creditLimit(yue?.creditLimit).map(Double.init)
+        let cap = min((limit ?? 25_000) * 8, 200_000)
+        return MileagePlan(
+            id: UUID(uuidString: "086C6C40-5A20-4418-BA14-3CD82C2730F1")!,
+            title: "中信 Safari + 悦卡金卡",
+            earningCardID: yue?.id, redemptionCardID: safari?.id, bank: "中信银行",
+            annualFee: MileageAnnualFee(cash: 480),
+            earning: MileageEarning(bonusTiers: [
+                MileageBonusTier(through: 5_000, pointsPerYuan: 3),
+                MileageBonusTier(through: 10_000, pointsPerYuan: 5),
+                MileageBonusTier(pointsPerYuan: 7)
+            ], bonusMonthlyLimit: cap),
+            redemption: MileageRedemption(pointsPerMile: 50, annualMileLimit: 50_000, step: 500),
+            notes: "示例按悦卡金卡免年费已达标、Safari 实付 480 元、月日均资产大于 20 万测算。12 个月均用非生日月的 4、6、8 倍分档，奖励积分月封顶取固定额度的 8 倍与 20 万分较小者。按 Safari 的厦航档每 25,000 分兑换 500 里程估算，年度兑换上限为客户合计。资产机会成本另行考虑。",
+            sources: [
+                source("悦卡积分和固定额度上限", "https://creditcard.ecitic.com/h5/info/220510/index.html?cardCenter=99-01-01-32"),
+                source("厦航白鹭积分合作伙伴兑换表", "https://ffp.xiamenair.com/zh-CN/upload/files/2026/d870c752d4c08202.pdf#page=12"),
+                source("中信里程比例和年度上限", "https://creditcard.ecitic.com/gonggao/news_200320.shtml"),
+                source("中信积分合并使用规则", "https://creditcard.ecitic.com/h5/jifenjihua/index.html")
+            ]
+        )
+    }
+
+    private static func industrial(_ cards: [Card]) -> MileagePlan {
+        let held = card(in: cards, bank: "cib", containing: "悠逸商旅", network: "mc")
+            ?? card(in: cards, bank: "cib", containing: "悠逸商旅")
+        let recordedOlderBatch = held?.annualFee.contains("满 5 万元") == true
+        let spend: Double = recordedOlderBatch ? 50_000 : 80_000
+        let batch = recordedOlderBatch ? "按本机卡片已记录的旧批次，合格线上消费满 5 万元免当年 900 元年费。"
+            : "按示例活动批次，合格线上消费满 8 万元免 900 元年费。"
+        return MileagePlan(
+            id: UUID(uuidString: "086C6C40-5A20-4418-BA14-3CD82C2730F2")!,
+            title: "兴业悠逸商旅白金卡",
+            earningCardID: held?.id, bank: "兴业银行",
+            annualFee: MileageAnnualFee(method: .spend, cash: 900, spend: spend),
+            redemption: MileageRedemption(tiered: true, pointsPerMile: 10, firstLimit: 10_000, step: 500),
+            notes: batch + "假设 1 元积 1 分，只估算 10∶1 的年度优惠档，至多 10,000 里程，500 里程一档。超出优惠档的普通兑换价值暂未计入。年费批次与里程可用额度请按所选卡核对。",
+            sources: [
+                source("兴业悠逸商旅卡产品与兑换档", "https://creditcard.cib.com.cn/apply/products/BJseries/yysl.html"),
+                source("兴业优惠档年度积分上限", "https://creditcard.cib.com.cn/news/notice/2020/20201102.html"),
+                recordedOlderBatch
+                    ? source("兴业旧批次 5 万元免年费", "https://m.cib.com.cn/creditcard/promotion/national/20251211.html")
+                    : source("兴业新批次 8 万元免年费", "https://mobile.cib.com.cn/creditcard/promotion/national/20260928_1.html")
+            ]
+        )
+    }
+
+    private static func agricultural(_ cards: [Card]) -> MileagePlan {
+        let plus = card(in: cards, bank: "abc", containing: "京东")
+        return MileagePlan(
+            id: UUID(uuidString: "086C6C40-5A20-4418-BA14-3CD82C2730F3")!,
+            title: "农行普通卡 + 多渠道积分包",
+            earningCardID: plus?.id, bank: "农业银行",
+            annualFee: MileageAnnualFee(method: .purchases, cash: 580, purchaseTarget: 10, expectedPurchases: 10),
+            package: MileagePointsPackage(enabled: true, price: 48.6, extraPointsPerYuan: 5, monthlyLimit: 100_000),
+            redemption: MileageRedemption(pointsPerMile: 60, step: 500),
+            notes: "消费用符合活动资格的农行京东 PLUS 联名卡，预计达标免年费。以四季度 48.6 元月包的参数估算连用 12 期，按 7 个合格渠道和已报名基础 1 倍测算，积分包另加 5 倍、每月最多赠 10 万分。兑换用 2027 年起普通档海航 60∶1 作参考。新一期积分包、基础积分活动、兑换限额及库存按实际情况调整。",
+            sources: [
+                source("农行多渠道五倍积分月包", "https://www.abchina.com.cn/cn/CreditCard/Special0ffers/All/dqdwbjfyb20260917.htm"),
+                source("农行快捷支付基础积分说明", "https://www.abchina.com.cn/cn/CreditCard/cjwt/202609/t20260924_2681253.htm"),
+                source("农行 2027 年里程兑换调整", "https://www.abchina.com/CN/CreditCard/AboutUs/Update/202608/t20260824_2657935.htm")
+            ]
+        )
+    }
+
+    private static func source(_ title: String, _ url: String) -> MileageRuleSource {
+        MileageRuleSource(title: title, url: URL(string: url)!)
+    }
+}

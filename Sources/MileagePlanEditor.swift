@@ -1,0 +1,300 @@
+import SwiftUI
+
+struct MileagePlanEditor: View {
+    private enum Page: String, CaseIterable {
+        case fees = "卡片年费"
+        case earning = "积分累计"
+        case miles = "里程兑换"
+        case perks = "其他权益"
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: MileagePlan
+    @State private var page = Page.fees
+    @State private var error: String?
+    let cards: [Card]
+    let referenceSpend: Double
+    let save: (MileagePlan) throws -> Void
+
+    init(plan: MileagePlan, cards: [Card], referenceSpend: Double, save: @escaping (MileagePlan) throws -> Void) {
+        _draft = State(initialValue: plan)
+        self.cards = cards
+        self.referenceSpend = referenceSpend
+        self.save = save
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            EditorHeader(title: "里程回本方案", symbol: "airplane")
+            GlassSegments("方案参数", selection: $page, options: Page.allCases.map { ($0, $0.rawValue) })
+                .padding(.horizontal, 24).padding(.bottom, 12)
+            Divider()
+            ScrollView {
+                Group {
+                    switch page {
+                    case .fees: feePage
+                    case .earning: earningPage
+                    case .miles: milesPage
+                    case .perks: perkPage
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(24)
+                .id(page)
+            }
+            .frame(minHeight: 375, maxHeight: 480)
+            Divider()
+            footer
+        }
+        .frame(width: 655)
+        .background(Art.sidebar)
+        .foregroundStyle(Art.ink)
+        .onChange(of: draft.earningCardID) { _, id in
+            guard let chosen = cards.first(where: { $0.id == id }) else { return }
+            draft.bank = chosen.displayBank
+            if draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { draft.title = chosen.name }
+        }
+    }
+
+    private var feePage: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            section("组合", icon: "creditcard") {
+                EditorField(title: "方案名称") {
+                    TextField("方案名称", text: $draft.title).labelsHidden().textFieldStyle(.roundedBorder)
+                }
+                HStack(alignment: .top, spacing: 12) {
+                    cardPicker("消费卡", selection: $draft.earningCardID)
+                    cardPicker("额外兑换卡", selection: $draft.redemptionCardID)
+                }
+                if let card = cards.first(where: { $0.id == (draft.redemptionCardID ?? draft.earningCardID) }),
+                   !card.annualFee.isEmpty {
+                    DisclosureGroup("卡片年费记录") {
+                        hint(card.annualFee).padding(.top, 4)
+                    }.font(.caption)
+                }
+            }
+            section("年费与手续费", icon: "wallet.bifold") {
+                HStack(alignment: .top, spacing: 12) {
+                    number("原年费", value: $draft.annualFee.cash, unit: "元/年")
+                    EditorField(title: "减免方式") {
+                        Picker("减免方式", selection: $draft.annualFee.method) {
+                            ForEach(MileageAnnualFee.Method.allCases) { method in Text(method.rawValue).tag(method) }
+                        }.labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    number("消费手续费率", value: $draft.paymentFeePercent, unit: "%")
+                }
+                switch draft.annualFee.method {
+                case .fixed:
+                    hint("按组合年度实付年费填写。手续费按预计消费金额计算。")
+                case .spend:
+                    number("免年费所需合格消费", value: $draft.annualFee.spend, unit: "元")
+                    hint("方案中的消费金额达到门槛时，年费计为零。")
+                case .points:
+                    HStack(alignment: .top, spacing: 12) {
+                        number("抵扣所需积分", value: $draft.annualFee.points, unit: "分")
+                        number("抵扣后仍需付", value: $draft.annualFee.copay, unit: "元")
+                    }
+                    hint("达到积分门槛时先扣掉抵费积分，剩余积分兑里程。积分不足按原年费。")
+                case .purchases:
+                    HStack(alignment: .top, spacing: 12) {
+                        integer("免年费笔数", value: $draft.annualFee.purchaseTarget, unit: "笔")
+                        integer("预计合格笔数", value: $draft.annualFee.expectedPurchases, unit: "笔")
+                    }
+                    hint("预计笔数达标时，年费计为零。")
+                }
+            }
+        }
+    }
+
+    private var earningPage: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            section("合格消费发分", icon: "sparkles") {
+                HStack(alignment: .top, spacing: 12) {
+                    number("基础积分", value: $draft.earning.basePointsPerYuan, unit: "分/元")
+                    number("月奖励上限", value: $draft.earning.bonusMonthlyLimit, unit: "分")
+                }
+                ForEach($draft.earning.bonusTiers) { $tier in
+                    HStack(alignment: .bottom, spacing: 10) {
+                        number("月消费累计至", value: $tier.through, unit: "元")
+                        number("该段额外积分", value: $tier.pointsPerYuan, unit: "分/元")
+                        let id = tier.id
+                        Button {
+                            draft.earning.bonusTiers.removeAll { $0.id == id }
+                        } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.borderless).accessibilityLabel("移除发分档").padding(.bottom, 4)
+                    }
+                }
+                Button("添加发分档", systemImage: "plus") { addTier() }
+                hint("上限只限制额外发分。上限填写 0 表示不限，最后分档填写 0 元覆盖其余消费。")
+            }
+            section("独立付费积分包", icon: "shippingbox") {
+                Toggle("计入积分包", isOn: $draft.package.enabled)
+                if draft.package.enabled {
+                    HStack(alignment: .top, spacing: 12) {
+                        EditorField(title: "收费方式") {
+                            Picker("收费方式", selection: $draft.package.billing) {
+                                ForEach(MileagePointsPackage.Billing.allCases) { billing in Text(billing.rawValue).tag(billing) }
+                            }.labelsHidden()
+                        }
+                        number("购买价格", value: $draft.package.price, unit: "元")
+                        integer("年内生效月数", value: $draft.package.months, unit: "月")
+                    }
+                    HStack(alignment: .top, spacing: 12) {
+                        number("合格渠道占比", value: $draft.package.eligiblePercent, unit: "%")
+                        number("积分包额外积分", value: $draft.package.extraPointsPerYuan, unit: "分/元")
+                        number("积分包月赠分上限", value: $draft.package.monthlyLimit, unit: "分")
+                    }
+                    hint("按 12 个月均摊消费，只有生效月份与合格渠道计入积分包。月赠分上限 0 为不限。")
+                }
+            }
+        }
+    }
+
+    private var milesPage: some View {
+        section("航空里程", icon: "airplane") {
+            GlassSegments("兑换比例", selection: $draft.redemption.tiered,
+                          options: [(false, "统一比例"), (true, "分段比例")])
+            HStack(alignment: .top, spacing: 12) {
+                number(draft.redemption.tiered ? "首档兑换比例" : "兑换比例",
+                       value: $draft.redemption.pointsPerMile, unit: "分/里程")
+                number("每万里程价值", value: $draft.valuePerTenThousand, unit: "元")
+            }
+            if draft.redemption.tiered {
+                HStack(alignment: .top, spacing: 12) {
+                    number("首档限额", value: $draft.redemption.firstLimit)
+                    EditorField(title: "限额单位") {
+                        Picker("限额单位", selection: $draft.redemption.thresholdUnit) {
+                            ForEach(MileageRedemption.ThresholdUnit.allCases) { unit in Text(unit.rawValue).tag(unit) }
+                        }.labelsHidden()
+                    }
+                    number("之后的兑换比例", value: $draft.redemption.laterPointsPerMile, unit: "分/里程")
+                }
+                hint("超过首档后按第二个比例折算。填 0 时，超过首档的积分暂不计价。")
+            }
+            HStack(alignment: .top, spacing: 12) {
+                number("年度里程上限", value: $draft.redemption.annualMileLimit, unit: "里程")
+                integer("起兑单位", value: $draft.redemption.step, unit: "里程")
+            }
+            hint("年度上限 0 为不限。起兑单位填 500 时，按每 500 里程向下取整，填 0 按连续比例估算。")
+        }
+    }
+
+    private var perkPage: some View {
+        section("计划使用的权益", icon: "gift") {
+            HStack {
+                hint("只填一年预计会用到的次数和每次对你的价值。")
+                Spacer()
+                Menu("添加权益", systemImage: "plus") {
+                    ForEach(MileagePerkKind.allCases) { kind in
+                        Button(kind.rawValue, systemImage: kind.icon) { draft.perks.append(MileagePerk(kind: kind)) }
+                    }
+                }.fixedSize()
+            }
+            ForEach($draft.perks) { $perk in
+                Divider()
+                HStack {
+                    Label(perk.kind.rawValue, systemImage: perk.kind.icon).font(.subheadline.weight(.semibold))
+                    Spacer()
+                    let id = perk.id
+                    Button(role: .destructive) { draft.perks.removeAll { $0.id == id } } label: {
+                        Image(systemName: "minus.circle")
+                    }.buttonStyle(.borderless).accessibilityLabel("移除 " + perk.title)
+                }
+                if perk.kind == .custom {
+                    EditorField(title: "权益名称") {
+                        TextField("权益名称", text: $perk.name).labelsHidden().textFieldStyle(.roundedBorder)
+                    }
+                }
+                HStack(alignment: .top, spacing: 12) {
+                    integer("年内使用次数", value: $perk.uses, unit: "次")
+                    number("单次价值", value: $perk.valuePerUse, unit: "元")
+                    number("解锁所需年消费", value: $perk.qualifyingSpend, unit: "元")
+                }
+            }
+            if !draft.perks.isEmpty {
+                hint("解锁金额填 0 表示可直接使用，达到门槛的权益才计入净收益。")
+            }
+        }
+    }
+
+    private var footer: some View {
+        HStack(alignment: .center, spacing: 9) {
+            if let notice = error ?? draft.problem {
+                Label(notice, systemImage: "exclamationmark.circle")
+                    .font(.caption).foregroundStyle(Art.warmInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                let value = draft.estimate(at: referenceSpend)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("预计年消费 " + MileageText.money(referenceSpend)).font(.caption).foregroundStyle(Art.muted)
+                    Text("净收益 " + MileageText.money(value.net, signed: true))
+                        .font(.subheadline.weight(.semibold)).monospacedDigit()
+                }
+            }
+            Spacer(minLength: 10)
+            Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button("保存方案") {
+                do {
+                    try save(draft)
+                    dismiss()
+                } catch { self.error = error.localizedDescription }
+            }
+            .buttonStyle(.borderedProminent)
+            .keyboardShortcut(.defaultAction)
+            .disabled(draft.problem != nil)
+        }
+        .padding(.vertical, 14).padding(.horizontal, 24)
+    }
+
+    private func section<Content: View>(_ title: String, icon: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(title, systemImage: icon).font(.headline)
+            content()
+        }
+        .padding(13).frame(maxWidth: .infinity, alignment: .leading).modifier(Panel(radius: 14))
+    }
+
+    private func cardPicker(_ title: String, selection: Binding<UUID?>) -> some View {
+        EditorField(title: title) {
+            Picker(title, selection: selection) {
+                Text("不关联").tag(Optional<UUID>.none)
+                ForEach(cards) { card in
+                    let network = CardNetwork.match(card.network)?.name ?? card.network
+                    Text([card.displayBank, card.name, network].filter { !$0.isEmpty }.joined(separator: " · ")).tag(Optional(card.id))
+                }
+            }.labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func number(_ title: String, value: Binding<Double>, unit: String = "") -> some View {
+        EditorField(title: title) {
+            HStack(spacing: 4) {
+                TextField(title, value: value, format: .number.grouping(.never).precision(.fractionLength(0...4)))
+                    .labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit()
+                if !unit.isEmpty { Text(unit).font(.caption).foregroundStyle(Art.muted).fixedSize() }
+            }
+        }
+    }
+
+    private func integer(_ title: String, value: Binding<Int>, unit: String) -> some View {
+        EditorField(title: title) {
+            HStack(spacing: 4) {
+                TextField(title, value: value, format: .number.grouping(.never))
+                    .labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit()
+                Text(unit).font(.caption).foregroundStyle(Art.muted).fixedSize()
+            }
+        }
+    }
+
+    private func addTier() {
+        if let last = draft.earning.bonusTiers.indices.last, draft.earning.bonusTiers[last].through == 0 {
+            let previous = last == 0 ? 0 : draft.earning.bonusTiers[last - 1].through
+            draft.earning.bonusTiers[last].through = previous + 5_000
+        }
+        draft.earning.bonusTiers.append(MileageBonusTier())
+    }
+
+    private func hint(_ text: String) -> some View {
+        Text(text).font(.caption).foregroundStyle(Art.muted).fixedSize(horizontal: false, vertical: true)
+    }
+}

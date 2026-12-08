@@ -846,7 +846,7 @@ struct BankProfileEditor: View {
     }
 }
 
-private struct EditorHeader: View {
+struct EditorHeader: View {
     let title: String
     let symbol: String
 
@@ -869,7 +869,7 @@ private struct EditorHeader: View {
     }
 }
 
-private struct EditorField<Content: View>: View {
+struct EditorField<Content: View>: View {
     let title: String
     @ViewBuilder let content: Content
 

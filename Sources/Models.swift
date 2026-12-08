@@ -214,6 +214,7 @@ struct Library: Codable, Equatable {
     var activeImported = 0
     var completeImported = 0
     var spending: SpendLedger?
+    var mileageComparison: MileageComparison?
     var benefitNoteLinks: [UUID: BenefitNoteLink]?
     var suppressedMonthlyReviewIDs: Set<UUID>?
     var bankProfiles: [BankProfile]?

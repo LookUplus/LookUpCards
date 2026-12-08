@@ -32,6 +32,7 @@ xcrun actool "$scratch/AppIcon.icon" --compile "$bundle/Contents/Resources" \
 icon_name=$(/usr/bin/plutil -extract CFBundleIconName raw "$scratch/icon-info.plist")
 /usr/bin/plutil -insert CFBundleIconName -string "$icon_name" "$bundle/Contents/Info.plist"
 xcrun swiftc -parse-as-library -swift-version 6 -Xfrontend -disable-sandbox \
+    -file-prefix-map "$root=LookUpCards" \
     -target "$arch-apple-macosx14.0" -sdk "$(xcrun --sdk macosx --show-sdk-path)" \
     -module-cache-path "$modules" "$root"/Sources/*.swift -o "$bundle/Contents/MacOS/LookUpCards"
 
