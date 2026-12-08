@@ -143,6 +143,61 @@ struct MileagePointsPackage: Codable, Equatable {
     }
 }
 
+struct MileagePromotion: Codable, Equatable {
+    var enabled = false
+    var percent: Double = 0
+    var eligibleShare: Double = 100
+    var limit: Double = 0
+
+    private var rate: Double { enabled ? percent * eligibleShare / 10_000 : 0 }
+    var baseAtCap: Double? { rate > 0 && limit > 0 ? limit / rate : nil }
+    func bonus(on miles: Double) -> Double { limit > 0 ? min(miles * rate, limit) : miles * rate }
+
+    var isValid: Bool {
+        !enabled || (MileageInput.rate.contains(percent) && (0...100).contains(eligibleShare) && MileageInput.points.contains(limit))
+    }
+}
+
+struct MileageHotelTier: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var spend: Double = 0
+    var points: Double = 0
+}
+
+struct MileageHotelReward: Codable, Equatable {
+    var enabled = false
+    var name = "酒店积分"
+    var monthlyTotal: Double = 0
+    var monthlyDesignated: Double = 0
+    var activeMonths = 1
+    var valuePerThousand: Double = 0
+    var baseMonthlyPoints: Double = 0
+    var tiers: [MileageHotelTier] = []
+
+    func points(at annualSpend: Double) -> Double {
+        let monthly = annualSpend / 12
+        guard enabled, monthly >= monthlyTotal else { return 0 }
+        let designated = min(monthlyDesignated, monthly)
+        let tierPoints = tiers.filter { designated >= $0.spend }.max(by: { $0.spend < $1.spend })?.points ?? 0
+        return (baseMonthlyPoints + tierPoints) * Double(activeMonths)
+    }
+
+    var boundaries: [Double] {
+        enabled ? [monthlyTotal * 12] + tiers.filter { $0.spend <= monthlyDesignated }.map { max(monthlyTotal, $0.spend) * 12 } : []
+    }
+
+    var problem: String? {
+        guard enabled else { return nil }
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              [monthlyTotal, monthlyDesignated, valuePerThousand].allSatisfy(MileageInput.amount.contains),
+              (1...12).contains(activeMonths), MileageInput.points.contains(baseMonthlyPoints),
+              tiers.allSatisfy({ $0.spend > 0 && MileageInput.amount.contains($0.spend) && MileageInput.points.contains($0.points) }),
+              Set(tiers.map(\.spend)).count == tiers.count
+        else { return "请核对酒店积分奖励的名称、门槛、估值和有效月数。各档的指定消费门槛须不同。" }
+        return nil
+    }
+}
+
 struct MileageRedemption: Codable, Equatable {
     enum ThresholdUnit: String, CaseIterable, Codable, Identifiable {
         case miles = "里程"
@@ -157,12 +212,26 @@ struct MileageRedemption: Codable, Equatable {
     var laterPointsPerMile: Double = 0
     var annualMileLimit: Double = 0
     var step: Int = 0
+    var enabled: Bool?
+    var platform: String?
+    var promotionSettings: MileagePromotion?
+
+    var promotion: MileagePromotion {
+        get { promotionSettings ?? MileagePromotion() }
+        set { promotionSettings = newValue }
+    }
+
+    var isEnabled: Bool {
+        get { enabled ?? true }
+        set { enabled = newValue }
+    }
 
     private var firstPoints: Double {
         thresholdUnit == .points ? firstLimit : firstLimit * pointsPerMile
     }
 
     func potentialMiles(from points: Double) -> Double {
+        guard isEnabled else { return 0 }
         let first = tiered ? min(points, firstPoints) : points
         let later = tiered && laterPointsPerMile > 0 ? max(0, points - first) / laterPointsPerMile : 0
         let miles = first / pointsPerMile + later
@@ -176,6 +245,7 @@ struct MileageRedemption: Codable, Equatable {
     }
 
     var pointsBoundaries: [Double] {
+        guard isEnabled else { return [] }
         var values = tiered ? [firstPoints] : []
         if annualMileLimit > 0 {
             let firstMiles = tiered ? firstPoints / pointsPerMile : .infinity
@@ -185,10 +255,20 @@ struct MileageRedemption: Codable, Equatable {
                 values.append(firstPoints + (annualMileLimit - firstMiles) * laterPointsPerMile)
             }
         }
+        if step == 0, let cap = promotion.baseAtCap {
+            let firstMiles = firstPoints / pointsPerMile
+            if !tiered || cap <= firstMiles {
+                values.append(cap * pointsPerMile)
+            } else if laterPointsPerMile > 0 {
+                values.append(firstPoints + (cap - firstMiles) * laterPointsPerMile)
+            }
+        }
         return values
     }
 
     var problem: String? {
+        guard isEnabled else { return nil }
+        guard promotion.isValid else { return "请核对兑换加赠比例、参与比例和加赠上限。" }
         guard MileageInput.ratio.contains(pointsPerMile), MileageInput.points.contains(annualMileLimit),
               (0...1_000_000).contains(step)
         else { return "请填写大于零的兑换比例，并核对兑换上限和起兑单位。" }
@@ -204,6 +284,7 @@ enum MileagePerkKind: String, CaseIterable, Codable, Identifiable {
     case transfer = "接送机"
     case lounge = "贵宾厅（航站楼内）"
     case terminal = "贵宾楼（独立于航站楼）"
+    case delayInsurance = "航班延误保障"
     case custom = "其他权益"
 
     var id: Self { self }
@@ -212,6 +293,7 @@ enum MileagePerkKind: String, CaseIterable, Codable, Identifiable {
         case .transfer: "car.side"
         case .lounge: "chair.lounge"
         case .terminal: "building.2"
+        case .delayInsurance: "clock.badge.checkmark"
         case .custom: "gift"
         }
     }
@@ -224,9 +306,18 @@ struct MileagePerk: Identifiable, Codable, Equatable {
     var uses = 1
     var valuePerUse: Double = 0
     var qualifyingSpend: Double = 0
+    var monthlySpendMinimum: Double?
+    var usageLimit: Int?
+    var copay: Double?
 
     var title: String { kind == .custom && !name.isEmpty ? name : kind.rawValue }
-    var value: Double { Double(uses) * valuePerUse }
+    var spendThreshold: Double { max(qualifyingSpend, (monthlySpendMinimum ?? 0) * 12) }
+    private var countedUses: Double {
+        guard let usageLimit, usageLimit > 0 else { return Double(uses) }
+        return Double(min(uses, usageLimit))
+    }
+    var value: Double { kind == .delayInsurance ? valuePerUse : countedUses * valuePerUse }
+    var cost: Double { kind == .delayInsurance ? 0 : countedUses * (copay ?? 0) }
 }
 
 struct MileageRuleSource: Codable, Equatable, Identifiable {
@@ -250,15 +341,23 @@ struct MileagePlan: Identifiable, Codable, Equatable {
     var perks: [MileagePerk] = []
     var notes = ""
     var sources: [MileageRuleSource] = []
+    var hotelSettings: MileageHotelReward?
+
+    var hotel: MileageHotelReward {
+        get { hotelSettings ?? MileageHotelReward() }
+        set { hotelSettings = newValue }
+    }
 
     var problem: String? {
         guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "请填写方案名称。" }
-        guard MileageInput.amount.contains(valuePerTenThousand), (0...100).contains(paymentFeePercent)
+        guard !redemption.isEnabled || MileageInput.amount.contains(valuePerTenThousand),
+              (0...100).contains(paymentFeePercent)
         else { return "请核对每万里程价值和手续费比例。" }
-        if let problem = annualFee.problem ?? earning.problem ?? package.problem ?? redemption.problem { return problem }
+        if let problem = annualFee.problem ?? earning.problem ?? package.problem ?? redemption.problem ?? hotel.problem { return problem }
         if perks.contains(where: { !(0...10_000).contains($0.uses) || !MileageInput.amount.contains($0.valuePerUse)
-            || !MileageInput.amount.contains($0.qualifyingSpend) }) {
-            return "请核对权益次数、单次价值和达标金额。"
+            || !MileageInput.amount.contains($0.qualifyingSpend) || !MileageInput.amount.contains($0.monthlySpendMinimum ?? 0)
+            || !MileageInput.amount.contains($0.copay ?? 0) || !(0...10_000).contains($0.usageLimit ?? 0) }) {
+            return "请核对权益次数、估值、自付金额和达标门槛。"
         }
         return nil
     }
@@ -274,9 +373,13 @@ struct MileagePlan: Identifiable, Codable, Equatable {
         let fee = annualFee.charge(spend: spend, points: earned)
         let rawMiles = redemption.potentialMiles(from: max(0, earned - fee.points))
         let miles = redemption.usableMiles(rawMiles)
-        return MileageEstimate(spend: spend, points: earned, feePoints: fee.points, rawMiles: rawMiles, miles: miles,
-                               mileageValue: miles * valuePerTenThousand / 10_000,
-                               perksValue: perks.filter { spend >= $0.qualifyingSpend }.reduce(0) { $0 + $1.value },
+        let bonus = redemption.promotion.bonus(on: miles)
+        let hotelPoints = hotel.points(at: spend)
+        let unlocked = perks.filter { spend >= $0.spendThreshold }
+        return MileageEstimate(spend: spend, points: earned, feePoints: fee.points, rawMiles: rawMiles, baseMiles: miles,
+                               bonusMiles: bonus, mileageValue: (miles + bonus) * valuePerTenThousand / 10_000,
+                               hotelPoints: hotelPoints, hotelValue: hotelPoints * hotel.valuePerThousand / 1_000,
+                               perksValue: unlocked.reduce(0) { $0 + $1.value }, perksCost: unlocked.reduce(0) { $0 + $1.cost },
                                annualFee: fee.cash, packageCost: package.annualCost, paymentFee: spend * paymentFeePercent / 100)
     }
 
@@ -284,7 +387,7 @@ struct MileagePlan: Identifiable, Codable, Equatable {
         var earningEnds = earning.monthlyBoundaries.map { $0 * 12 }
         if let cap = package.capMonthlySpend { earningEnds.append(cap * 12) }
         let earningSpans = Set(earningEnds.filter { $0 > 0 && $0 < maximum } + [0, maximum]).sorted()
-        var amounts = earningSpans + perks.map(\.qualifyingSpend)
+        var amounts = earningSpans + perks.map(\.spendThreshold) + hotel.boundaries
         if annualFee.method == .spend { amounts.append(annualFee.spend) }
         var pointThresholds = redemption.pointsBoundaries
         if annualFee.method == .points {
@@ -315,16 +418,20 @@ struct MileageEstimate {
     let points: Double
     let feePoints: Double
     let rawMiles: Double
-    let miles: Double
+    let baseMiles: Double
+    let bonusMiles: Double
     let mileageValue: Double
+    let hotelPoints: Double
+    let hotelValue: Double
     let perksValue: Double
+    let perksCost: Double
     let annualFee: Double
     let packageCost: Double
     let paymentFee: Double
 
-    var cost: Double { annualFee + packageCost + paymentFee }
-    var net: Double { mileageValue + perksValue - cost }
-    var netWithoutPerks: Double { mileageValue - cost }
+    var miles: Double { baseMiles + bonusMiles }
+    var cost: Double { annualFee + packageCost + paymentFee + perksCost }
+    var net: Double { mileageValue + hotelValue + perksValue - cost }
 }
 
 struct MileageAnalysis {
@@ -380,8 +487,8 @@ struct MileageAnalysis {
         let slope = gain / (upper - lower)
         let unitValue = plan.valuePerTenThousand / 10_000
         let feeRate = plan.paymentFeePercent / 100
-        let firstBlock = floor(start.miles / step)
-        let lastBlock = floor(end.miles / step)
+        let firstBlock = floor(start.baseMiles / step)
+        let lastBlock = floor(end.baseMiles / step)
         func spend(for block: Double) -> Double {
             lower + (block * step - start.rawMiles) / slope
         }
@@ -389,22 +496,30 @@ struct MileageAnalysis {
         // Net value at the start of each complete redemption block is linear
         // in its index. Evaluate the ends and the blocks around the zero
         // crossing without walking every redemption in a large spending range.
-        var candidates = [firstBlock, firstBlock + 1, lastBlock]
-        if firstBlock < lastBlock {
-            let change = step * (unitValue - feeRate / slope)
-            if abs(change) > Self.tolerance {
-                let block = firstBlock + 1
-                let firstNet = block * step * unitValue + start.perksValue
-                    - start.cost - (spend(for: block) - lower) * feeRate
-                let crossing = block - firstNet / change
-                candidates += [floor(crossing) - 1, floor(crossing), ceil(crossing), ceil(crossing) + 1]
+        func blockNet(_ block: Double, at spend: Double) -> Double {
+            let miles = block * step
+            return (miles + plan.redemption.promotion.bonus(on: miles)) * unitValue
+                + start.perksValue + start.hotelValue - start.cost - (spend - lower) * feeRate
+        }
+        var ends = [firstBlock + 1, lastBlock]
+        if let cap = plan.redemption.promotion.baseAtCap {
+            ends += [floor(cap / step), ceil(cap / step)]
+        }
+        ends = Set(ends.filter { $0 > firstBlock && $0 <= lastBlock }).sorted()
+        var candidates = [firstBlock] + ends
+        for (lo, hi) in zip(ends, ends.dropFirst()) {
+            let a = blockNet(lo, at: spend(for: lo))
+            let b = blockNet(hi, at: spend(for: hi))
+            if (a < 0) != (b < 0) {
+                let crossing = lo + (hi - lo) * -a / (b - a)
+                candidates += [floor(crossing), ceil(crossing)]
             }
         }
         for block in Set(candidates).sorted() where block >= firstBlock && block <= lastBlock {
             let from = max(lower, min(upper, spend(for: block)))
             let to = min(upper, spend(for: block + 1))
             guard to >= from else { continue }
-            let net = block * step * unitValue + start.perksValue - start.cost - (from - lower) * feeRate
+            let net = blockNet(block, at: from)
             record(plan: plan, start: from, end: to, startNet: net, endNet: net - (to - from) * feeRate)
         }
     }

@@ -5,6 +5,10 @@ enum MileageExamples {
         MileageComparison(plans: [citic(cards), industrial(cards), agricultural(cards)])
     }
 
+    static func templates(cards: [Card]) -> [MileagePlan] {
+        comparison(cards: cards).plans + [pingAn(cards), huazhu(cards)]
+    }
+
     private static func card(in cards: [Card], bank: String, containing word: String, network: String? = nil) -> Card? {
         cards.first {
             $0.kind == .credit && BankBrand.match($0.bank)?.id == bank &&
@@ -82,5 +86,27 @@ enum MileageExamples {
 
     private static func source(_ title: String, _ url: String) -> MileageRuleSource {
         MileageRuleSource(title: title, url: URL(string: url)!)
+    }
+
+    private static func pingAn(_ cards: [Card]) -> MileagePlan {
+        let elite = card(in: cards, bank: "pingan", containing: "精英白金")
+        return MileagePlan(title: "平安精英白金 · 次年年费", earningCardID: elite?.id, bank: "平安银行",
+            annualFee: MileageAnnualFee(method: .spend, cash: 600, spend: 120_000),
+            redemption: MileageRedemption(pointsPerMile: 0, enabled: false, platform: "壹钱包"),
+            perks: [.init(kind: .transfer, uses: 0, monthlySpendMinimum: 3_000, usageLimit: 6, copay: 66),
+                    .init(kind: .delayInsurance)],
+            notes: "合格消费按每元 1 分万里通积分测算。打开里程估值后，按壹钱包所选航司填写兑换比例及当期加赠。接送机按月累计 3,000 元达标路径估算，也可按当期规则通过 5 笔各满 388 元达标。按实际预计使用次数和估值填写。航延保障按保单条件，年度保障估值由你填写。",
+            sources: [source("平安精英白金权益与年费", "https://b.pingan.com.cn/creditcard/huodong/jhadjybj/index.shtml"),
+                      source("平安航班延误保障", "https://xyk.pingan.com/news/28564544")])
+    }
+
+    private static func huazhu(_ cards: [Card]) -> MileagePlan {
+        let hotelCard = card(in: cards, bank: "cmb", containing: "华住会")
+        return MileagePlan(title: "招行华住会 · 指定消费积分", earningCardID: hotelCard?.id, bank: "招商银行",
+            annualFee: MileageAnnualFee(method: .purchases, cash: 300, purchaseTarget: 6, expectedPurchases: 6),
+            earning: .init(basePointsPerYuan: 0), redemption: .init(enabled: false),
+            notes: "示例按总消费满 10,000 元且其中华住官方消费满 500 或 1,000 元的指定消费档。初始模拟 1 期、指定消费 500 元，按当期报名条件调整。若当期全场景达标另赠积分，可在「总消费达标即送」加上。年费按持卡年度预计完成 6 笔。",
+            hotelSettings: MileageHotelReward(enabled: true, name: "华住会积分", monthlyTotal: 10_000,
+                monthlyDesignated: 500, tiers: [.init(spend: 500, points: 5_000), .init(spend: 1_000, points: 10_000)]))
     }
 }

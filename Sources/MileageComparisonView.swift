@@ -116,7 +116,7 @@ struct MileageComparisonView: View {
         VStack(alignment: .leading, spacing: 5) {
             Text("里程回本").font(.system(size: 31, weight: .bold)).tracking(-0.6)
                 .accessibilityAddTraits(.isHeader)
-            Text("按年比较里程和预计使用的权益，减去年费、积分包与手续费。")
+            Text("按年比较里程、酒店积分和其他权益的估值与成本。")
                 .font(.subheadline).foregroundStyle(Art.muted)
         }
     }
@@ -125,7 +125,7 @@ struct MileageComparisonView: View {
         Menu {
             Button("空白方案", systemImage: "square.and.pencil") { edit = MileagePlan() }
             Divider()
-            ForEach(MileageExamples.comparison(cards: library.data.cards).plans) { example in
+            ForEach(MileageExamples.templates(cards: library.data.cards)) { example in
                 Button(example.title) {
                     var draft = example
                     draft.id = UUID()
@@ -346,7 +346,13 @@ private struct MileageResultCard: View {
                 Label(status.0, systemImage: status.1).font(.caption.weight(.medium)).foregroundStyle(status.2)
             }
             HStack(spacing: 6) {
-                Label(MileageText.number(estimate.miles) + " 里程", systemImage: "airplane")
+                if plan.redemption.isEnabled {
+                    Label(MileageText.number(estimate.miles) + " 里程", systemImage: "airplane")
+                } else if plan.hotel.enabled {
+                    Label(MileageText.number(estimate.hotelPoints) + " " + plan.hotel.name, systemImage: "bed.double")
+                } else {
+                    Label("按权益估值", systemImage: "gift")
+                }
                 Spacer(minLength: 2)
                 Label(MileageText.money(estimate.cost) + " 成本", systemImage: "wallet.bifold")
             }
@@ -365,20 +371,32 @@ private struct MileageResultCard: View {
                 VStack(alignment: .leading, spacing: 5) {
                     detail("年度发分", MileageText.number(estimate.points) + " 分")
                     if estimate.feePoints > 0 { detail("抵扣年费", MileageText.number(estimate.feePoints) + " 分") }
-                    detail("里程估值", MileageText.money(estimate.mileageValue))
-                    if !plan.perks.isEmpty {
-                        detail("仅计里程的净收益", MileageText.money(estimate.netWithoutPerks, signed: true))
+                    if plan.redemption.isEnabled {
+                        if let platform = plan.redemption.platform, !platform.isEmpty { detail("兑换平台", platform) }
+                        if plan.redemption.promotion.enabled {
+                            detail("基础里程", MileageText.number(estimate.baseMiles))
+                            detail("加赠里程", MileageText.number(estimate.bonusMiles))
+                        }
+                        detail("里程估值", MileageText.money(estimate.mileageValue))
+                    }
+                    if plan.hotel.enabled {
+                        detail(plan.hotel.name, MileageText.number(estimate.hotelPoints) + " 分")
+                        detail("酒店积分估值", MileageText.money(estimate.hotelValue))
+                    }
+                    if !plan.perks.isEmpty || !plan.redemption.isEnabled {
                         detail("使用权益估值", MileageText.money(estimate.perksValue))
                         ForEach(plan.perks) { perk in
-                            detail(perk.title, MileageText.money(estimate.spend >= perk.qualifyingSpend ? perk.value : 0))
+                            let unlocked = estimate.spend >= perk.spendThreshold
+                            detail(perk.title, MileageText.money(unlocked ? perk.value : 0))
                         }
                     }
                     detail("实付年费", MileageText.money(estimate.annualFee))
                     detail("积分包", MileageText.money(estimate.packageCost))
                     detail("消费手续费", MileageText.money(estimate.paymentFee))
+                    if estimate.perksCost > 0 { detail("权益自付", MileageText.money(estimate.perksCost)) }
                     if estimate.miles > 0 {
                         detail("回本估值 / 万里程",
-                               MileageText.money(max(0, estimate.cost - estimate.perksValue) / estimate.miles * 10_000))
+                               MileageText.money(max(0, estimate.cost - estimate.perksValue - estimate.hotelValue) / estimate.miles * 10_000))
                     }
                     if !plan.notes.isEmpty { Text(plan.notes).fixedSize(horizontal: false, vertical: true).padding(.top, 3) }
                     ForEach(plan.sources) { source in

@@ -5,6 +5,7 @@ struct MileagePlanEditor: View {
         case fees = "卡片年费"
         case earning = "积分累计"
         case miles = "里程兑换"
+        case hotel = "酒店积分"
         case perks = "其他权益"
     }
 
@@ -35,6 +36,7 @@ struct MileagePlanEditor: View {
                     case .fees: feePage
                     case .earning: earningPage
                     case .miles: milesPage
+                    case .hotel: hotelPage
                     case .perks: perkPage
                     }
                 }
@@ -141,10 +143,15 @@ struct MileagePlanEditor: View {
                     }
                     HStack(alignment: .top, spacing: 12) {
                         number("合格渠道占比", value: $draft.package.eligiblePercent, unit: "%")
-                        number("积分包额外积分", value: $draft.package.extraPointsPerYuan, unit: "分/元")
-                        number("积分包月赠分上限", value: $draft.package.monthlyLimit, unit: "分")
+                        number("每元合格消费赠分", value: $draft.package.extraPointsPerYuan, unit: "分/元")
+                        number("月赠分上限", value: $draft.package.monthlyLimit, unit: "分")
                     }
-                    hint("按 12 个月均摊消费，只有生效月份与合格渠道计入积分包。月赠分上限 0 为不限。")
+                    if draft.package.problem == nil {
+                        let points = draft.package.annualPoints(monthlySpend: referenceSpend / 12)
+                        Label("预计积分包年赠分 " + MileageText.number(points) + " 分", systemImage: "sparkles")
+                            .font(.subheadline.weight(.medium)).foregroundStyle(Art.warmInk).monospacedDigit()
+                    }
+                    hint("积分包按合格消费额乘以每元赠分，再按月封顶。上限填 0 表示不限。赠分与其他积分分别计算。")
                 }
             }
         }
@@ -152,30 +159,88 @@ struct MileagePlanEditor: View {
 
     private var milesPage: some View {
         section("航空里程", icon: "airplane") {
-            GlassSegments("兑换比例", selection: $draft.redemption.tiered,
-                          options: [(false, "统一比例"), (true, "分段比例")])
-            HStack(alignment: .top, spacing: 12) {
-                number(draft.redemption.tiered ? "首档兑换比例" : "兑换比例",
-                       value: $draft.redemption.pointsPerMile, unit: "分/里程")
-                number("每万里程价值", value: $draft.valuePerTenThousand, unit: "元")
-            }
-            if draft.redemption.tiered {
-                HStack(alignment: .top, spacing: 12) {
-                    number("首档限额", value: $draft.redemption.firstLimit)
-                    EditorField(title: "限额单位") {
-                        Picker("限额单位", selection: $draft.redemption.thresholdUnit) {
-                            ForEach(MileageRedemption.ThresholdUnit.allCases) { unit in Text(unit.rawValue).tag(unit) }
-                        }.labelsHidden()
-                    }
-                    number("之后的兑换比例", value: $draft.redemption.laterPointsPerMile, unit: "分/里程")
+            Toggle("计入里程估值", isOn: $draft.redemption.isEnabled).toggleStyle(.switch)
+            if draft.redemption.isEnabled {
+                EditorField(title: "兑换平台（选填）") {
+                    TextField("如壹钱包", text: Binding(get: { draft.redemption.platform ?? "" },
+                                                       set: { draft.redemption.platform = $0 }))
+                        .textFieldStyle(.roundedBorder)
                 }
-                hint("超过首档后按第二个比例折算。填 0 时，超过首档的积分暂不计价。")
+                GlassSegments("兑换比例", selection: $draft.redemption.tiered,
+                              options: [(false, "统一比例"), (true, "分段比例")])
+                HStack(alignment: .top, spacing: 12) {
+                    number(draft.redemption.tiered ? "首档兑换比例" : "兑换比例",
+                           value: $draft.redemption.pointsPerMile, unit: "分/里程")
+                    number("每万里程价值", value: $draft.valuePerTenThousand, unit: "元")
+                }
+                if draft.redemption.tiered {
+                    HStack(alignment: .top, spacing: 12) {
+                        number("首档限额", value: $draft.redemption.firstLimit)
+                        EditorField(title: "限额单位") {
+                            Picker("限额单位", selection: $draft.redemption.thresholdUnit) {
+                                ForEach(MileageRedemption.ThresholdUnit.allCases) { unit in Text(unit.rawValue).tag(unit) }
+                            }.labelsHidden()
+                        }
+                        number("之后的兑换比例", value: $draft.redemption.laterPointsPerMile, unit: "分/里程")
+                    }
+                    hint("超过首档后按第二个比例折算。填 0 时，超过首档的积分暂不计价。")
+                }
+                HStack(alignment: .top, spacing: 12) {
+                    number("基础里程年上限", value: $draft.redemption.annualMileLimit, unit: "里程")
+                    integer("起兑单位", value: $draft.redemption.step, unit: "里程")
+                }
+                hint("年度上限 0 为不限。起兑单位填 500 时，按每 500 里程向下取整，填 0 按连续比例估算。")
+                Divider()
+                Toggle("模拟兑换加赠", isOn: $draft.redemption.promotion.enabled).toggleStyle(.switch)
+                if draft.redemption.promotion.enabled {
+                    HStack(alignment: .top, spacing: 12) {
+                        number("加赠比例", value: $draft.redemption.promotion.percent, unit: "%")
+                        number("预计参与兑换占比", value: $draft.redemption.promotion.eligibleShare, unit: "%")
+                        number("加赠里程上限", value: $draft.redemption.promotion.limit, unit: "里程")
+                    }
+                    hint("加赠按实际兑出的基础里程乘以参与占比和加赠比例计算。上限填 0 表示不限。")
+                }
+            } else {
+                hint("酒店积分和其他权益仍可估值，卡积分仍可抵扣年费。")
             }
-            HStack(alignment: .top, spacing: 12) {
-                number("年度里程上限", value: $draft.redemption.annualMileLimit, unit: "里程")
-                integer("起兑单位", value: $draft.redemption.step, unit: "里程")
+        }
+    }
+
+    private var hotelPage: some View {
+        section("酒店积分奖励", icon: "bed.double") {
+            Toggle("计入酒店积分", isOn: $draft.hotel.enabled).toggleStyle(.switch)
+            if draft.hotel.enabled {
+                HStack(alignment: .top, spacing: 12) {
+                    EditorField(title: "积分名称") {
+                        TextField("积分名称", text: $draft.hotel.name).labelsHidden().textFieldStyle(.roundedBorder)
+                    }
+                    number("每千积分估值", value: $draft.hotel.valuePerThousand, unit: "元")
+                    integer("预计活动月数", value: $draft.hotel.activeMonths, unit: "月")
+                }
+                HStack(alignment: .top, spacing: 12) {
+                    number("每月总消费门槛", value: $draft.hotel.monthlyTotal, unit: "元")
+                    number("预计月指定消费", value: $draft.hotel.monthlyDesignated, unit: "元")
+                    number("总消费达标即送", value: $draft.hotel.baseMonthlyPoints, unit: "分")
+                }
+                hint("指定消费包含在月总消费中。总消费达标后，取指定消费达成的最高档，另加总消费达标即送的积分。")
+                ForEach($draft.hotel.tiers) { $tier in
+                    HStack(alignment: .bottom, spacing: 12) {
+                        number("其中指定消费满", value: $tier.spend, unit: "元")
+                        number("该档另送", value: $tier.points, unit: "分")
+                        let id = tier.id
+                        Button("移除档位", systemImage: "minus.circle") { draft.hotel.tiers.removeAll { $0.id == id } }
+                            .labelStyle(.iconOnly).buttonStyle(.borderless).padding(.bottom, 4)
+                    }
+                }
+                Button("添加指定消费档位", systemImage: "plus") {
+                    draft.hotel.tiers.append(MileageHotelTier(spend: (draft.hotel.tiers.map(\.spend).max() ?? 0) + 500))
+                }
+                if draft.hotel.problem == nil {
+                    let points = draft.hotel.points(at: referenceSpend)
+                    Label("预计年奖励 " + MileageText.number(points) + " 分", systemImage: "sparkles")
+                        .font(.subheadline.weight(.medium)).foregroundStyle(Art.warmInk)
+                }
             }
-            hint("年度上限 0 为不限。起兑单位填 500 时，按每 500 里程向下取整，填 0 按连续比例估算。")
         }
     }
 
@@ -205,16 +270,30 @@ struct MileagePlanEditor: View {
                         TextField("权益名称", text: $perk.name).labelsHidden().textFieldStyle(.roundedBorder)
                     }
                 }
+                if perk.kind == .delayInsurance {
+                    number("预计年度保障价值", value: $perk.valuePerUse, unit: "元")
+                    hint("按你预计的保障价值填写。可用预计符合条件的理赔次数乘以单次预计赔付估计。")
+                } else {
+                    HStack(alignment: .top, spacing: 12) {
+                        integer("年内使用次数", value: $perk.uses, unit: "次")
+                        number("单次价值", value: $perk.valuePerUse, unit: "元")
+                        number("每次自付", value: defaultValue($perk.copay), unit: "元")
+                    }
+                    integer("年使用上限 · 0 为不限", value: defaultValue($perk.usageLimit), unit: "次")
+                }
                 HStack(alignment: .top, spacing: 12) {
-                    integer("年内使用次数", value: $perk.uses, unit: "次")
-                    number("单次价值", value: $perk.valuePerUse, unit: "元")
                     number("解锁所需年消费", value: $perk.qualifyingSpend, unit: "元")
+                    number("解锁所需月消费", value: defaultValue($perk.monthlySpendMinimum), unit: "元")
                 }
             }
             if !draft.perks.isEmpty {
-                hint("解锁金额填 0 表示可直接使用，达到门槛的权益才计入净收益。")
+                hint("填写的月、年消费门槛须同时达成，填 0 表示没有该门槛。月消费按年消费除以 12 估算。")
             }
         }
+    }
+
+    private func defaultValue<Value: Numeric>(_ binding: Binding<Value?>) -> Binding<Value> {
+        Binding(get: { binding.wrappedValue ?? 0 }, set: { binding.wrappedValue = $0 == 0 ? nil : $0 })
     }
 
     private var footer: some View {
