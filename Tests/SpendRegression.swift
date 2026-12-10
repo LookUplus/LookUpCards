@@ -66,6 +66,19 @@ func checkSpendRegression() throws {
     let wx = goal("abc-invite-wechat", in: december)
     ledger.setCheckpoint(SpendCheckpoint(through: december.date(day: 5), values: ["amount": 1_000_000]), for: wx.progress.key)
     precondition(goal("abc-invite-wechat", in: january).ready)
+    for id in ["abc-invite-wechat", "abc-invite-alipay"] { ledger.setHidden(true, goalID: id) }
+    func available(_ period: SpendMonth) -> SpendCatalog {
+        SpendCatalog(library: Library(cards: portfolio, spending: ledger), month: period)
+    }
+    let stored = try JSONEncoder().encode(ledger)
+    let restored = try JSONDecoder().decode(SpendLedger.self, from: stored)
+    precondition(restored.hiddenGoalIDs == ledger.hiddenGoalIDs && restored.manualProgress == ledger.manualProgress)
+    precondition(!available(december).goals.contains { $0.id.hasPrefix("abc-invite-") })
+    precondition(!available(january).goals.contains { $0.id == "abc-invite-wechat" })
+    precondition(available(december).availableGoals.contains { $0.id == "abc-invite-alipay" })
+    precondition(goal("abc-pack", in: december).ready)
+    for id in ["abc-invite-wechat", "abc-invite-alipay"] { ledger.setHidden(false, goalID: id) }
+    precondition(ledger.hiddenGoalIDs == nil && goal("abc-invite-wechat", in: january).ready)
     precondition(goal("abc-invite-alipay", in: december).progress.interval.start == historical.date(day: 23))
     precondition(!goal("hsbc-pulse", in: december).enroll)
     let choice = goal("hsbc-choice", in: january)

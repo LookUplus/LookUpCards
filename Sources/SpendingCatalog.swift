@@ -19,7 +19,9 @@ struct SpendCatalog {
         ledger = library.spending ?? SpendLedger()
     }
 
-    var goals: [SpendGoal] {
+    var goals: [SpendGoal] { availableGoals.filter { !ledger.isHidden($0.id) } }
+
+    var availableGoals: [SpendGoal] {
         let saved = savedBenefitGoals()
         let replaced = Set(saved.compactMap(\.replacesTemplate))
         let templates = [cibDrawGoal()] + cibMileageGoals() + ccbGoals() + abcGoals() + citicGoals() + pingAnGoals() + otherGoals()
@@ -339,9 +341,9 @@ struct SpendCatalog {
             CardNetwork.match(card.network) == .unionpay && !excluded.contains(where: card.name.contains)
         }
         let january = SpendMonth(year: 2027, month: 1)
-        let hasWeChatInvite = ledger.enrolled.contains(ledger.enrollmentKey("abc-invite-wechat", .first)) && month <= january
+        let hasWeChatInvite = !ledger.isHidden("abc-invite-wechat") && ledger.enrolled.contains(ledger.enrollmentKey("abc-invite-wechat", .first)) && month <= january
         let alipayStart = SpendMonth(year: 2026, month: 11)
-        let hasAlipayInvite = ledger.enrolled.contains(ledger.enrollmentKey("abc-invite-alipay", alipayStart)) && month == .first
+        let hasAlipayInvite = !ledger.isHidden("abc-invite-alipay") && ledger.enrolled.contains(ledger.enrollmentKey("abc-invite-alipay", alipayStart)) && month == .first
         let packEntries = transactions(eligible, SpendChannel.seven).filter {
             !($0.channel == .wechat && hasWeChatInvite) && !($0.channel == .alipay && hasAlipayInvite)
         }
@@ -369,8 +371,8 @@ struct SpendCatalog {
             let invite = progress("abc-invite-alipay", field, interval: interval)
             goals.append(goal(invite, "邀约专享 · 支付宝 3 倍积分", cards: eligible, channels: [.alipay],
                               reward: "活动期合计额外最多 50,000 分",
-                              rule: "受邀主卡以短信和报名页为准。11/23–12/31 的本期消费合并，按银行明细填写实际计入本活动的金额，其他多倍包与本活动择优。",
-                              status: .limited, source: "https://www.abchina.com/cn/PersonalServices/ABCPromotion/National/yykhzfbxdb20261210.htm",
+                              rule: "受邀主卡以短信和报名页为准。11/23–12/31 期间自报名成功起的本期消费合并，按银行明细填写实际计入本活动的金额，其他多倍包与本活动择优。",
+                              status: .limited, source: "https://www.abchina.com.cn/cn/PersonalServices/ABCPromotion/National/yykhzfbxdb20261210.htm",
                               enroll: true, enrollmentMonths: [alipayStart], carryover: true,
                               meters: [amount("活动期合格支付宝", invite.value(wholeYuan: true), 16667)], plan: "约 ¥16,667"))
         }

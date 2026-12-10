@@ -16,6 +16,7 @@ struct SpendingView: View {
     @State private var progressEditor: ProgressEdit?
     @State private var inspectedGoal: String?
     @State private var goalEditor: Benefit?
+    @State private var managingHiddenGoals = false
     @State private var shareShown = false
     @State private var receiptInboxShown = false
     @State private var lastCard: UUID?
@@ -109,6 +110,7 @@ struct SpendingView: View {
             SpendShareSheet(report: SpendShareReport(month: month, goals: goals, entries: shownEntries.filter(\.isPaid),
                                                     cards: creditCards))
         }
+        .sheet(isPresented: $managingHiddenGoals) { hiddenGoalManager }
         .sheet(item: $goalEditor) { benefit in
             BenefitEditor(benefit: benefit, cards: creditCards) { updated, publish in
                 try await library.saveBenefit(updated, publish: publish)
@@ -325,6 +327,7 @@ struct SpendingView: View {
                 }
             }
             Divider()
+            Button("管理隐藏活动", systemImage: "eye.slash") { managingHiddenGoals = true }
             Menu("悦卡生日月", systemImage: "birthday.cake") {
                 Picker("悦卡生日月", selection: Binding(get: { ledger.birthdayMonth }, set: changeBirthday)) {
                     Text("按生日提醒取月份").tag(nil as Int?)
@@ -334,6 +337,46 @@ struct SpendingView: View {
         } label: {
             Image(systemName: "ellipsis.circle")
         }.accessibilityLabel("月度消费更多操作").fixedSize()
+    }
+
+    private func setGoalHidden(_ hidden: Bool, id: String) {
+        do {
+            try library.updateSpending { $0.setHidden(hidden, goalID: id) }
+            if inspectedGoal == id { inspectedGoal = nil }
+        } catch { library.error = error.localizedDescription }
+    }
+
+    private var hiddenGoalManager: some View {
+        let hidden = ledger.hiddenGoalIDs ?? []
+        var names: [String: String] = [:]
+        for period in [month] + SpendMonth.supported where names.count < hidden.count {
+            for goal in SpendCatalog(library: library.data, month: period).availableGoals where hidden.contains(goal.id) {
+                names[goal.id] = "\(goal.bank) · \(goal.title)"
+            }
+        }
+        let ids = hidden.sorted { (names[$0] ?? $0).localizedStandardCompare(names[$1] ?? $1) == .orderedAscending }
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label("隐藏的活动", systemImage: "eye.slash").font(.title2.bold())
+                Spacer()
+                Button("完成") { managingHiddenGoals = false }.keyboardShortcut(.cancelAction)
+            }
+            if ids.isEmpty {
+                Text("当前没有隐藏活动").foregroundStyle(Art.muted)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(ids, id: \.self) { id in
+                            HStack {
+                                Text(names[id] ?? id)
+                                Spacer()
+                                Button("恢复显示") { setGoalHidden(false, id: id) }
+                            }
+                        }
+                    }
+                }
+            }
+        }.padding(18).frame(width: 460, height: 260, alignment: .topLeading).background(Art.sidebar)
     }
 
     private func changeBirthday(_ value: Int?) {
@@ -451,6 +494,9 @@ struct SpendingView: View {
             }
         }
         .padding(15).frame(maxWidth: .infinity, alignment: .topLeading).modifier(Panel(radius: 14))
+        .contextMenu {
+            Button("隐藏此活动", systemImage: "eye.slash") { setGoalHidden(true, id: goal.id) }
+        }
     }
 
     private func customize(_ goal: SpendGoal) {
@@ -502,6 +548,8 @@ struct SpendingView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
+                Button("隐藏此活动", systemImage: "eye.slash") { setGoalHidden(true, id: goal.id) }
+                    .labelStyle(.iconOnly).help("从所有月份隐藏；可在月度消费的更多菜单恢复")
                 Button("关闭") { inspectedGoal = nil }.keyboardShortcut(.cancelAction)
             }
             .padding(18)

@@ -6,8 +6,8 @@
 <key>CFBundleExecutable</key><string>LookUpCards</string>
 <key>CFBundleIdentifier</key><string>com.lookuplus.lookupcards</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.16.0</string>
-<key>CFBundleVersion</key><string>38</string>
+<key>CFBundleShortVersionString</key><string>1.16.1</string>
+<key>CFBundleVersion</key><string>39</string>
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>

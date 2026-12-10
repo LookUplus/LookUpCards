@@ -304,6 +304,7 @@ struct SpendMemoFilter: Identifiable, Codable, Equatable {
 struct SpendLedger: Codable, Equatable {
     var entries: [SpendEntry] = []
     var enrolled: Set<String> = []
+    var hiddenGoalIDs: Set<String>?
     var birthdayMonth: Int?
     var remindersEnabled = false
     var manualProgress: [String: SpendCheckpoint]?
@@ -325,6 +326,14 @@ struct SpendLedger: Codable, Equatable {
         guard let first = keys.first else { return }
         enrolled.subtract(keys)
         if enabled { enrolled.insert(first) }
+    }
+
+    func isHidden(_ goalID: String) -> Bool { hiddenGoalIDs?.contains(goalID) == true }
+
+    mutating func setHidden(_ hidden: Bool, goalID: String) {
+        var ids = hiddenGoalIDs ?? []
+        if hidden { ids.insert(goalID) } else { ids.remove(goalID) }
+        hiddenGoalIDs = ids.isEmpty ? nil : ids
     }
 
     func enrollmentKey(_ id: String, _ month: SpendMonth) -> String { "\(id)/\(month.id)" }
