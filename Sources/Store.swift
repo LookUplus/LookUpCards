@@ -4,7 +4,29 @@ import SwiftUI
 
 @MainActor
 final class CardLibrary: ObservableObject {
-    @Published private(set) var data = Library()
+    @Published private(set) var data = Library() {
+        didSet {
+            cachedAgenda = nil
+            cachedSearch = nil
+        }
+    }
+    private var cachedAgenda: ReminderAgenda?
+    private var cachedSearch: LibrarySearch?
+
+    var reminderAgenda: ReminderAgenda {
+        if let cachedAgenda { return cachedAgenda }
+        let agenda = ReminderAgenda(data.visibleBenefits)
+        cachedAgenda = agenda
+        return agenda
+    }
+
+    var searchIndex: LibrarySearch {
+        if let cachedSearch { return cachedSearch }
+        let index = LibrarySearch(library: data, agenda: reminderAgenda)
+        cachedSearch = index
+        return index
+    }
+
     @Published var status = ""
     @Published var error: String?
     @Published var cardImportIssue: CardImport.ImportError?
@@ -62,8 +84,15 @@ final class CardLibrary: ObservableObject {
         }
     }
 
-    func commit(_ next: Library) throws {
+    func commit(_ proposed: Library) throws {
         guard !loadFailed else { throw Problem.unreadable }
+        var next = proposed
+        let issuers = next.cards.reduce(into: [UUID: String]()) { $0[$1.id] = $1.displayBank }
+        for index in next.benefits.indices {
+            guard let id = next.benefits[index].cardID, let issuer = issuers[id], !issuer.isEmpty,
+                  next.benefits[index].bank != issuer else { continue }
+            next.benefits[index].bank = issuer
+        }
         guard next != data else { return }
         if !previewMode {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),

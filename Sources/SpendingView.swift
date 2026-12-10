@@ -31,6 +31,7 @@ struct SpendingView: View {
         }
     }
     private var ledger: SpendLedger { library.data.spending ?? SpendLedger() }
+    private var availableMonths: [SpendMonth] { ledger.monthsForLedger(including: month) }
     private var monthEntries: [SpendEntry] { ledger.entries.filter { SpendMonth($0.date) == month } }
     private var shownEntries: [SpendEntry] {
         monthEntries.filter { (group == nil || group == $0.channel.group) && (cardID == nil || cardID == $0.cardID) }
@@ -43,7 +44,9 @@ struct SpendingView: View {
     private var memoFilter: SpendMemoFilter? { memoFilters.first { $0.id == memoFilterID } }
 
     var body: some View {
-        let allGoals = SpendCatalog(library: library.data, month: month).goals
+        let inActivityPeriod = SpendMonth.supported.contains(month)
+        let allGoals = inActivityPeriod && (!ledgerShown || shareShown)
+            ? SpendCatalog(library: library.data, month: month).goals : []
         let goals = allGoals.filter { goal in
             (group.map(goal.groups.contains) ?? true) && (cardID.map(goal.cardIDs.contains) ?? true)
         }
@@ -52,7 +55,14 @@ struct SpendingView: View {
             overview
             filters
             if ledgerShown { entries }
-            else { goalList(goals) }
+            else if inActivityPeriod { goalList(goals) }
+            else {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("历史流水").font(.headline)
+                    Text("这个月份在活动跟踪期之外。").foregroundStyle(Art.muted)
+                    Button("查看大额流水") { ledgerShown = true }
+                }.padding(18).frame(maxWidth: .infinity, alignment: .leading).modifier(Panel())
+            }
         }
         .sheet(item: $entryEditor) { item in
             SpendEntryEditor(item: item, cards: creditCards, suggestedMonth: month,
@@ -72,8 +82,7 @@ struct SpendingView: View {
                     if let group, group != saved.channel.group { self.group = nil }
                     if let paymentFilter, paymentFilter != saved.status { self.paymentFilter = nil }
                     if let memoFilter, !memoFilter.matches(saved) { memoFilterID = nil }
-                    let savedMonth = SpendMonth(saved.date)
-                    if SpendMonth.supported.contains(savedMonth) { month = savedMonth }
+                    month = SpendMonth(saved.date)
                     ledgerShown = true
                 }
             }
@@ -150,14 +159,15 @@ struct SpendingView: View {
     }
 
     private var monthPicker: some View {
-        HStack(spacing: 7) {
+        let months = availableMonths
+        return HStack(spacing: 7) {
             Button { moveMonth(-1) } label: { Image(systemName: "chevron.left") }
-                .accessibilityLabel("上个月").disabled(month == .first)
+                .accessibilityLabel("上个月").disabled(month == months.first)
             Picker("月份", selection: $month) {
-                ForEach(SpendMonth.supported) { Text($0.label).tag($0) }
+                ForEach(months) { Text($0.label).tag($0) }
             }.labelsHidden().frame(width: 144)
             Button { moveMonth(1) } label: { Image(systemName: "chevron.right") }
-                .accessibilityLabel("下个月").disabled(month == .last)
+                .accessibilityLabel("下个月").disabled(month == months.last)
             if month != .current {
                 Button("本月") { month = .current }.buttonStyle(.link)
             }
@@ -165,9 +175,9 @@ struct SpendingView: View {
     }
 
     private func moveMonth(_ offset: Int) {
-        guard let index = SpendMonth.supported.firstIndex(of: month),
-              SpendMonth.supported.indices.contains(index + offset) else { return }
-        month = SpendMonth.supported[index + offset]
+        let months = availableMonths
+        guard let index = months.firstIndex(of: month), months.indices.contains(index + offset) else { return }
+        month = months[index + offset]
     }
 
     private var reviewActions: some View {
@@ -512,12 +522,12 @@ struct SpendingView: View {
                 }.padding(18)
             }
             .frame(minHeight: 225, idealHeight: 460, maxHeight: 500)
-            if let key = goal.enrollmentKey {
+            if goal.enroll {
                 Divider()
                 Toggle("本期已确认报名 / 开通", isOn: Binding(get: { goal.enrolled }, set: { value in
                     do {
                         try library.updateSpending { ledger in
-                            if value { ledger.enrolled.insert(key) } else { ledger.enrolled.remove(key) }
+                            ledger.setEnrolled(value, for: goal.enrollmentKeys)
                         }
                     } catch { library.error = error.localizedDescription }
                 })).padding(14).frame(maxWidth: .infinity, alignment: .leading)
@@ -710,7 +720,7 @@ struct SpendingView: View {
             }.buttonStyle(.plain).accessibilityHint("编辑大额流水")
             Menu {
                 ForEach(SpendPaymentStatus.allCases) { status in
-                    Button(status.title) { changePaymentStatus(entry.id, to: status) }
+                    Button(status.title) { changePaymentStatus(entry, to: status) }
                         .disabled(status == entry.status)
                 }
             } label: {
@@ -723,10 +733,14 @@ struct SpendingView: View {
         }.padding(.vertical, 10).padding(.horizontal, 13)
     }
 
-    private func changePaymentStatus(_ id: UUID, to status: SpendPaymentStatus) {
+    private func changePaymentStatus(_ entry: SpendEntry, to status: SpendPaymentStatus) {
+        if status == .paid {
+            entryEditor = .init(entry: entry, confirmingPayment: true)
+            return
+        }
         do {
             try library.updateSpending { ledger in
-                guard let index = ledger.entries.firstIndex(where: { $0.id == id }) else { return }
+                guard let index = ledger.entries.firstIndex(where: { $0.id == entry.id }) else { return }
                 ledger.entries[index].paymentStatus = status
             }
         } catch { library.error = error.localizedDescription }
@@ -811,6 +825,7 @@ private struct SpendEntryEditor: View {
     struct Item: Identifiable {
         let id = UUID()
         var entry: SpendEntry?
+        var confirmingPayment = false
     }
 
     @Environment(\.dismiss) private var dismiss
@@ -841,23 +856,36 @@ private struct SpendEntryEditor: View {
         self.cards = cards
         self.save = save
         let original = item.entry
-        let selected = original == nil ? (suggestedCard ?? cards.first?.id) : original?.cardID
+        let suggested = cards.first { $0.id == suggestedCard } ?? cards.first
+        let selected = original == nil ? suggested?.id : original?.cardID
         _cardID = State(initialValue: selected)
         _amountText = State(initialValue: original.map { SpendMoney.editable($0.amount) } ?? "")
-        _date = State(initialValue: original?.date ?? (suggestedMonth == SpendMonth(.now) ? .now : suggestedMonth.date(day: 1)))
+        let originalDate = original?.date ?? (suggestedMonth == SpendMonth(.now) ? .now : suggestedMonth.date(day: 1))
+        _date = State(initialValue: item.confirmingPayment ? original?.suggestedPaymentDate() ?? originalDate : originalDate)
         _channel = State(initialValue: original?.channel ?? suggestedChannel)
         _scene = State(initialValue: original?.scene ?? .ordinary)
         _currency = State(initialValue: original?.currency ?? .preferred(for: cards.first { $0.id == selected }?.bank))
         _counts = State(initialValue: original?.counts ?? true)
         _recipient = State(initialValue: original?.recipient ?? "")
-        _paymentStatus = State(initialValue: original?.status ?? .paid)
+        _paymentStatus = State(initialValue: item.confirmingPayment ? .paid : original?.status ?? .paid)
         _memo = State(initialValue: original?.memo ?? "")
         _gross = State(initialValue: original?.orderAmount.map(SpendMoney.editable) ?? "")
-        _unknownDate = State(initialValue: original?.hasExactDate == false)
+        _unknownDate = State(initialValue: !item.confirmingPayment && original?.hasExactDate == false)
         _grossOnly = State(initialValue: original?.grossOnly == true)
         _detailsShown = State(initialValue: original.map {
             !$0.hasExactDate || $0.grossOnly == true || $0.scene != .ordinary || $0.orderAmount != nil || !$0.counts
         } ?? false)
+    }
+
+    private var title: String {
+        if item.confirmingPayment { return "确认实付" }
+        return item.entry == nil ? "记一笔大额" : "编辑大额流水"
+    }
+
+    private var editableDates: ClosedRange<Date> {
+        let range = SpendMonth.entryDates
+        guard let original = item.entry?.date else { return range }
+        return min(original, range.lowerBound)...max(original, range.upperBound)
     }
 
     private var tokens: [String] {
@@ -866,7 +894,7 @@ private struct SpendEntryEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
-            Label(item.entry == nil ? "记一笔大额" : "编辑大额流水", systemImage: "creditcard")
+            Label(title, systemImage: "creditcard")
                 .font(.title2.bold()).accessibilityAddTraits(.isHeader)
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 11) {
                 GridRow {
@@ -893,7 +921,13 @@ private struct SpendEntryEditor: View {
                 }
                 GridRow {
                     Text("状态")
-                    Picker("支付状态", selection: $paymentStatus) {
+                    Picker("支付状态", selection: Binding(get: { paymentStatus }, set: { newStatus in
+                        if newStatus == .paid && paymentStatus == .planned, let entry = item.entry {
+                            date = entry.suggestedPaymentDate()
+                            unknownDate = false
+                        }
+                        paymentStatus = newStatus
+                    })) {
                         ForEach(SpendPaymentStatus.allCases) { Text($0.title).tag($0) }
                     }.pickerStyle(.segmented).labelsHidden()
                 }
@@ -916,7 +950,7 @@ private struct SpendEntryEditor: View {
                 GridRow {
                     Text(paymentStatus == .paid ? "消费日" : "计划日")
                     DatePicker("消费日", selection: $date,
-                               in: SpendMonth(year: 2026, month: 1).interval.start...SpendMonth.last.date(day: 31, hour: 23),
+                               in: editableDates,
                                displayedComponents: .date).labelsHidden().disabled(unknownDate)
                 }
             }
@@ -1005,7 +1039,7 @@ private struct SpendEntryEditor: View {
         let payee = recipient.trimmingCharacters(in: .whitespacesAndNewlines)
         let records = parsed.map { amount in
             SpendEntry(id: item.entry?.id ?? UUID(), cardID: cardID, amount: amount, currency: currency,
-                       date: SpendMonth.calendar.startOfDay(for: date), channel: channel, scene: scene,
+                       date: date, channel: channel, scene: scene,
                        counts: counts, memo: memo.trimmingCharacters(in: .whitespacesAndNewlines), orderAmount: grossAmount,
                        bankHint: item.entry?.bankHint, reportedBy: unknownDate ? item.entry?.reportedBy : nil,
                        grossOnly: grossOnly ? true : nil, receiptFingerprint: item.entry?.receiptFingerprint,

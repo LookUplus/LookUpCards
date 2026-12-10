@@ -20,24 +20,10 @@ struct MileageComparisonView: View {
     @EnvironmentObject private var library: CardLibrary
     @State private var edit: MileagePlan?
     @State private var removing: MileagePlan?
-    @State private var annualInput = ""
-    @State private var maximumInput = ""
     @State private var hidden: Set<UUID> = []
 
     private var comparison: MileageComparison {
         library.data.mileageComparison ?? MileageComparison()
-    }
-
-    private var budget: (spend: Double, maximum: Double)? {
-        guard let annual = SpendMoney.expression(annualInput), let maximum = SpendMoney.expression(maximumInput),
-              maximum > 0, annual <= maximum, MileageInput.amount.contains(Double(maximum) / 100)
-        else { return nil }
-        return (Double(annual) / 100, Double(maximum) / 100)
-    }
-
-    private var budgetChanged: Bool {
-        guard let budget else { return false }
-        return budget.spend != comparison.annualSpend || budget.maximum != comparison.maximumSpend
     }
 
     var body: some View {
@@ -50,7 +36,14 @@ struct MileageComparisonView: View {
                 HStack { heading; Spacer(minLength: 18); addMenu }
                 VStack(alignment: .leading, spacing: 12) { heading; addMenu }
             }
-            spendingControls
+            MileageSpendingControls(annualSpend: model.annualSpend, maximumSpend: model.maximumSpend) { spend, maximum in
+                do {
+                    try save {
+                        $0.annualSpend = spend
+                        $0.maximumSpend = maximum
+                    }
+                } catch { library.error = error.localizedDescription }
+            }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 274), spacing: 13, alignment: .topLeading)],
                       alignment: .leading, spacing: 13) {
                 ForEach(results) { result in
@@ -82,10 +75,6 @@ struct MileageComparisonView: View {
                     Button("修正参数") { edit = plan }
                 }.padding(14).modifier(Panel())
             }
-        }
-        .onAppear {
-            annualInput = MileageText.number(comparison.annualSpend)
-            maximumInput = MileageText.number(comparison.maximumSpend)
         }
         .sheet(item: $edit) { plan in
             MileagePlanEditor(plan: plan, cards: library.data.cards.filter { $0.kind == .credit },
@@ -137,37 +126,6 @@ struct MileageComparisonView: View {
         }
         .fixedSize().menuStyle(.borderlessButton).padding(.horizontal, 9).padding(.vertical, 5)
         .background(Art.wash, in: RoundedRectangle(cornerRadius: 9))
-    }
-
-    private var spendingControls: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .bottom, spacing: 14) {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(Art.lavender)
-                    .frame(width: 36, height: 34)
-                    .background(Art.coolWash, in: RoundedRectangle(cornerRadius: 10))
-                    .accessibilityHidden(true)
-                amountField("预计年消费", input: $annualInput)
-                amountField("测算上限", input: $maximumInput)
-                Spacer(minLength: 0)
-                Button("应用") { applyBudget() }.disabled(!budgetChanged)
-            }
-            if budget == nil && !annualInput.isEmpty && !maximumInput.isEmpty {
-                Text("测算上限须大于零，并覆盖预计年消费。").font(.caption).foregroundStyle(Art.warmInk)
-            }
-        }.padding(13).modifier(Panel(radius: 14))
-    }
-
-    private func amountField(_ title: String, input: Binding<String>) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.caption.weight(.medium)).foregroundStyle(Art.muted)
-            HStack(spacing: 5) {
-                TextField(title, text: input).labelsHidden().onSubmit(applyBudget)
-                    .textFieldStyle(.roundedBorder).monospacedDigit()
-                Text("元").font(.caption).foregroundStyle(Art.muted)
-            }
-        }.frame(maxWidth: 210)
     }
 
     private func chartPanel(_ results: [MileageComparisonResult], model: MileageComparison) -> some View {
@@ -261,24 +219,74 @@ struct MileageComparisonView: View {
         }
     }
 
-    private func applyBudget() {
-        guard budgetChanged, let budget else { return }
-        do {
-            try save {
-                $0.annualSpend = budget.spend
-                $0.maximumSpend = budget.maximum
-            }
-            annualInput = MileageText.number(budget.spend)
-            maximumInput = MileageText.number(budget.maximum)
-        } catch { library.error = error.localizedDescription }
-    }
-
     private func save(_ update: (inout MileageComparison) -> Void) throws {
         var next = library.data
         var updated = comparison
         update(&updated)
         next.mileageComparison = updated
         try library.commit(next)
+    }
+}
+
+private struct MileageSpendingControls: View {
+    let annualSpend: Double
+    let maximumSpend: Double
+    let apply: (Double, Double) -> Void
+    @State private var annualInput = ""
+    @State private var maximumInput = ""
+
+    private var budget: (spend: Double, maximum: Double)? {
+        guard let annual = SpendMoney.expression(annualInput), let maximum = SpendMoney.expression(maximumInput),
+              maximum > 0, annual <= maximum, MileageInput.amount.contains(Double(maximum) / 100)
+        else { return nil }
+        return (Double(annual) / 100, Double(maximum) / 100)
+    }
+
+    private var budgetChanged: Bool {
+        guard let budget else { return false }
+        return budget.spend != annualSpend || budget.maximum != maximumSpend
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .bottom, spacing: 14) {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(Art.lavender)
+                    .frame(width: 36, height: 34)
+                    .background(Art.coolWash, in: RoundedRectangle(cornerRadius: 10))
+                    .accessibilityHidden(true)
+                amountField("预计年消费", input: $annualInput)
+                amountField("测算上限", input: $maximumInput)
+                Spacer(minLength: 0)
+                Button("应用") { applyBudget() }.disabled(!budgetChanged)
+            }
+            if budget == nil && !annualInput.isEmpty && !maximumInput.isEmpty {
+                Text("测算上限须大于零，并覆盖预计年消费。").font(.caption).foregroundStyle(Art.warmInk)
+            }
+        }.padding(13).modifier(Panel(radius: 14))
+        .onChange(of: annualSpend, initial: true) { _, value in annualInput = editableAmount(value) }
+        .onChange(of: maximumSpend, initial: true) { _, value in maximumInput = editableAmount(value) }
+    }
+
+    private func amountField(_ title: String, input: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.caption.weight(.medium)).foregroundStyle(Art.muted)
+            HStack(spacing: 5) {
+                TextField(title, text: input).labelsHidden().onSubmit(applyBudget)
+                    .textFieldStyle(.roundedBorder).monospacedDigit()
+                Text("元").font(.caption).foregroundStyle(Art.muted)
+            }
+        }.frame(maxWidth: 210)
+    }
+
+    private func applyBudget() {
+        guard budgetChanged, let budget else { return }
+        apply(budget.spend, budget.maximum)
+    }
+
+    private func editableAmount(_ value: Double) -> String {
+        value.formatted(.number.locale(Locale(identifier: "en_US_POSIX")).grouping(.never).precision(.fractionLength(0...2)))
     }
 }
 
@@ -369,6 +377,10 @@ private struct MileageResultCard: View {
                 .font(.caption).foregroundStyle(Art.muted).fixedSize(horizontal: false, vertical: true)
             DisclosureGroup("收益明细") {
                 VStack(alignment: .leading, spacing: 5) {
+                    if plan.companion.allocatedBudget > 0 {
+                        detail("第一张卡消费", MileageText.money(estimate.primarySpend))
+                        detail("第二张卡消费", MileageText.money(estimate.companionSpend))
+                    }
                     detail("年度发分", MileageText.number(estimate.points) + " 分")
                     if estimate.feePoints > 0 { detail("抵扣年费", MileageText.number(estimate.feePoints) + " 分") }
                     if plan.redemption.isEnabled {
@@ -386,11 +398,16 @@ private struct MileageResultCard: View {
                     if !plan.perks.isEmpty || !plan.redemption.isEnabled {
                         detail("使用权益估值", MileageText.money(estimate.perksValue))
                         ForEach(plan.perks) { perk in
-                            let unlocked = estimate.spend >= perk.spendThreshold
+                            let unlocked = estimate.primarySpend >= perk.spendThreshold
                             detail(perk.title, MileageText.money(unlocked ? perk.value : 0))
                         }
                     }
-                    detail("实付年费", MileageText.money(estimate.annualFee))
+                    if plan.companion.enabled {
+                        detail("第一张卡实付年费", MileageText.money(estimate.primaryFee))
+                        detail("第二张卡实付年费", MileageText.money(estimate.companionFee))
+                    } else {
+                        detail("实付年费", MileageText.money(estimate.annualFee))
+                    }
                     detail("积分包", MileageText.money(estimate.packageCost))
                     detail("消费手续费", MileageText.money(estimate.paymentFee))
                     if estimate.perksCost > 0 { detail("权益自付", MileageText.money(estimate.perksCost)) }

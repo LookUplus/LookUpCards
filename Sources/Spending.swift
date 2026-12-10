@@ -1,17 +1,25 @@
 import Foundation
 
 struct SpendMonth: Codable, Hashable, Comparable, Identifiable {
-    static var calendar: Calendar {
+    static let calendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
         calendar.firstWeekday = 2
         return calendar
-    }
+    }()
 
     static let first = Self(year: 2026, month: 12)
     static let last = Self(year: 2027, month: 12)
-    static var supported: [Self] { [first] + (1...12).map { Self(year: 2027, month: $0) } }
+    static let supported: [Self] = [first] + (1...12).map { Self(year: 2027, month: $0) }
     static var current: Self { min(last, max(first, Self(.now))) }
+
+    static var entryDates: ClosedRange<Date> {
+        let start = Self(year: 2026, month: 1).interval.start
+        let today = calendar.startOfDay(for: .now)
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: today)!
+        let end = max(last.interval.end, tomorrow).addingTimeInterval(-1)
+        return start...end
+    }
 
     let year: Int
     let month: Int
@@ -235,6 +243,10 @@ struct SpendEntry: Identifiable, Codable, Equatable {
     var isPaid: Bool { status == .paid }
     var actualAmount: Int64 { isPaid && grossOnly != true ? amount : 0 }
 
+    func suggestedPaymentDate(on today: Date = .now) -> Date {
+        SpendMonth.calendar.startOfDay(for: today)
+    }
+
     mutating func moveRecipientMarkersFromMemo() {
         let markers = memo.compactMap(Self.recipientMarker)
         guard !markers.isEmpty else { return }
@@ -299,6 +311,19 @@ struct SpendLedger: Codable, Equatable {
         for index in entries.indices {
             entries[index].moveRecipientMarkersFromMemo()
         }
+    }
+
+    func monthsForLedger(including selection: SpendMonth) -> [SpendMonth] {
+        var months = Set(SpendMonth.supported)
+        months.insert(selection)
+        for entry in entries { months.insert(SpendMonth(entry.date)) }
+        return months.sorted()
+    }
+
+    mutating func setEnrolled(_ enabled: Bool, for keys: [String]) {
+        guard let first = keys.first else { return }
+        enrolled.subtract(keys)
+        if enabled { enrolled.insert(first) }
     }
 
     func enrollmentKey(_ id: String, _ month: SpendMonth) -> String { "\(id)/\(month.id)" }
@@ -536,7 +561,7 @@ struct SpendGoal: Identifiable {
     let channels: Set<SpendChannel>
     let progress: SpendGoalProgress
     var source: URL?
-    var enrollmentKey: String?
+    var enrollmentKeys: [String] = []
     var enrolled = false
     var carryover = false
     var alternative = false
@@ -550,7 +575,7 @@ struct SpendGoal: Identifiable {
     var replacesTemplate: String?
 
     var groups: Set<SpendGroup> { Set(channels.compactMap(\.group)) }
-    var enroll: Bool { enrollmentKey != nil }
+    var enroll: Bool { !enrollmentKeys.isEmpty }
     var met: Bool {
         let requirements = meters.filter(\.requiredForEligibility)
         guard !requirements.isEmpty else { return false }

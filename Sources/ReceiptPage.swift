@@ -4,8 +4,13 @@ struct ReceiptPage {
     let root: String
     let cards: [Card]
 
+    private var noCards: String {
+        "<p class=notice data-tone=attention>请先在 Mac 的「我的卡片」中添加一张信用卡，再刷新本页。</p>"
+    }
+
     func form(action: String, id: UUID, receipt: PaymentReceipt?, values: [String: String] = [:],
               issue: String? = nil, similar: SpendEntry? = nil) -> String {
+        guard !cards.isEmpty else { return noCards }
         let selectedCard = receipt?.cardID(in: cards)
         let amount = values["amount"] ?? receipt?.amount.map(Self.amountText) ?? ""
         let order = values["order"] ?? receipt?.orderAmount.map(Self.amountText) ?? ""
@@ -14,6 +19,7 @@ struct ReceiptPage {
         let currency = values["currency"] ?? receipt?.currency.rawValue ?? "cny"
         let date = values["date"] ?? PaymentReceipt.dateValue(receipt?.date ?? .now)
         let merchant = values["merchant"] ?? receipt?.merchant ?? ""
+        let recipient = values["recipient"] ?? ""
         let scene = values["scene"] ?? SpendScene.ordinary.rawValue
         let cardList = [option("", "选择信用卡", card)] + cards.map { record in
             let tail = record.lastFour.isEmpty ? "" : " · \(record.lastFour)"
@@ -60,12 +66,13 @@ struct ReceiptPage {
         <div class=grid>
         <label class=wide>信用卡<select name=card required>\(cardList.joined())</select></label>
         <label>支付渠道<select name=channel>\(channelList.joined())</select></label>
-        <label>支付日期<input name=date type=date value="\(escape(date))" required></label>
+        <label>支付日期<input name=date type=date value="\(escape(date))" min="\(PaymentReceipt.dateValue(SpendMonth.entryDates.lowerBound))" max="\(PaymentReceipt.dateValue(SpendMonth.entryDates.upperBound))" required></label>
         </div>
-        <details\(!order.isEmpty || !merchant.isEmpty ? " open" : "")>
-        <summary>收款对象、券前金额和场景</summary>
+        <label>收款对象<input name=recipient value="\(escape(recipient))" placeholder="姓名或自定义标记（可选）" maxlength=100 autocomplete=off></label>
+        <details\(!order.isEmpty || !merchant.isEmpty || scene != SpendScene.ordinary.rawValue ? " open" : "")>
+        <summary>商户备注、券前金额和场景</summary>
         <div class=grid>
-        <label>收款对象或商户<input name=merchant value="\(escape(merchant))" maxlength=100 autocomplete=off></label>
+        <label>商户备注<input name=merchant value="\(escape(merchant))" maxlength=100 autocomplete=off></label>
         <label>券前金额<input name=order value="\(escape(order))" inputmode=decimal maxlength=20 autocomplete=off></label>
         <label class=wide>消费场景<select name=scene>\(sceneList.joined())</select></label>
         </div></details>
@@ -86,17 +93,21 @@ struct ReceiptPage {
         """)
     }
 
-    private func transactionDescription(_ entry: SpendEntry, includeAmount: Bool = false) -> String {
+    func transactionDescription(_ entry: SpendEntry, includeAmount: Bool = false) -> String {
         let card = cards.first { $0.id == entry.cardID }
         let label = card.map { "\($0.displayBank) \($0.name)" }
             ?? BankBrand.displayName(for: entry.bankHint ?? "")
         let amount = includeAmount ? SpendMoney.label(entry.amount, entry.currency) : ""
         let date = entry.hasExactDate ? PaymentReceipt.dateValue(entry.date) : SpendMonth(entry.date).label
-        let parts = [date, amount, label, entry.channel.rawValue, entry.memo]
+        let recipient = entry.recipient ?? ""
+        let parts = [date, amount, label, entry.channel.rawValue, recipient, entry.memo == recipient ? "" : entry.memo]
         return escape(parts.filter { !$0.isEmpty }.joined(separator: " · "))
     }
 
     func home() -> ReceiptResponse {
+        guard !cards.isEmpty else {
+            return page("手机记账", body: "<section>\(noCards)<a class=back href=\(escape(root))>刷新页面</a></section>")
+        }
         let body = """
         <section class=upload data-target="\(escape(root))/image">
         <h2>付款截图</h2>

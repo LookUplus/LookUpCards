@@ -76,37 +76,58 @@ struct MileagePlanEditor: View {
                 }
             }
             section("年费与手续费", icon: "wallet.bifold") {
-                HStack(alignment: .top, spacing: 12) {
-                    number("原年费", value: $draft.annualFee.cash, unit: "元/年")
-                    EditorField(title: "减免方式") {
-                        Picker("减免方式", selection: $draft.annualFee.method) {
-                            ForEach(MileageAnnualFee.Method.allCases) { method in Text(method.rawValue).tag(method) }
-                        }.labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
+                feeFields($draft.annualFee)
+                number("消费手续费率", value: $draft.paymentFeePercent, unit: "%")
+            }
+            section("组合年费", icon: "creditcard") {
+                Toggle("另计第二张卡年费", isOn: $draft.companion.enabled)
+                if draft.companion.enabled {
+                    feeFields($draft.companion.fee)
+                    if draft.companion.fee.method == .spend {
+                        Toggle("两张卡的消费可合并达标", isOn: $draft.companion.sharesQualifyingSpend)
+                        if draft.companion.sharesQualifyingSpend {
+                            hint("用方案预计年消费判断第二张卡是否达标。")
+                        } else {
+                            number("年预算优先分给第二张卡", value: $draft.companion.separateQualifyingSpend, unit: "元")
+                            hint("先从组合年预算中分配这笔金额。余下预算用于第一张卡的积分、年费和权益测算。")
+                        }
+                    } else if draft.companion.fee.method == .points {
+                        hint("两张卡使用同一积分账户。先抵第一张卡年费，再用余额抵第二张卡年费，最后兑换里程。")
                     }
-                    number("消费手续费率", value: $draft.paymentFeePercent, unit: "%")
-                }
-                switch draft.annualFee.method {
-                case .fixed:
-                    hint("按组合年度实付年费填写。手续费按预计消费金额计算。")
-                case .spend:
-                    number("免年费所需合格消费", value: $draft.annualFee.spend, unit: "元")
-                    hint("方案中的消费金额达到门槛时，年费计为零。")
-                case .points:
-                    HStack(alignment: .top, spacing: 12) {
-                        number("抵扣所需积分", value: $draft.annualFee.points, unit: "分")
-                        number("抵扣后仍需付", value: $draft.annualFee.copay, unit: "元")
-                    }
-                    hint("达到积分门槛时先扣掉抵费积分，剩余积分兑里程。积分不足按原年费。")
-                case .purchases:
-                    HStack(alignment: .top, spacing: 12) {
-                        integer("免年费笔数", value: $draft.annualFee.purchaseTarget, unit: "笔")
-                        integer("预计合格笔数", value: $draft.annualFee.expectedPurchases, unit: "笔")
-                    }
-                    hint("预计笔数达标时，年费计为零。")
                 }
             }
         }
     }
+
+    @ViewBuilder private func feeFields(_ fee: Binding<MileageAnnualFee>) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            number("原年费", value: fee.cash, unit: "元/年")
+            EditorField(title: "减免方式") {
+                Picker("减免方式", selection: fee.method) {
+                    ForEach(MileageAnnualFee.Method.allCases) { method in Text(method.rawValue).tag(method) }
+                }.labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        switch fee.wrappedValue.method {
+        case .fixed:
+            EmptyView()
+        case .spend:
+            number("免年费所需合格消费", value: fee.spend, unit: "元")
+        case .points:
+            HStack(alignment: .top, spacing: 12) {
+                number("抵扣所需积分", value: fee.points, unit: "分")
+                number("抵扣后仍需付", value: fee.copay, unit: "元")
+            }
+            hint("达到积分门槛时先扣掉抵费积分，积分不足按原年费。")
+        case .purchases:
+            HStack(alignment: .top, spacing: 12) {
+                integer("免年费笔数", value: fee.purchaseTarget, unit: "笔")
+                integer("预计合格笔数", value: fee.expectedPurchases, unit: "笔")
+            }
+        }
+    }
+
+    private var earningCardSpend: Double { max(0, referenceSpend - draft.companion.allocatedBudget) }
 
     private var earningPage: some View {
         VStack(alignment: .leading, spacing: 13) {
@@ -147,7 +168,7 @@ struct MileagePlanEditor: View {
                         number("月赠分上限", value: $draft.package.monthlyLimit, unit: "分")
                     }
                     if draft.package.problem == nil {
-                        let points = draft.package.annualPoints(monthlySpend: referenceSpend / 12)
+                        let points = draft.package.annualPoints(monthlySpend: earningCardSpend / 12)
                         Label("预计积分包年赠分 " + MileageText.number(points) + " 分", systemImage: "sparkles")
                             .font(.subheadline.weight(.medium)).foregroundStyle(Art.warmInk).monospacedDigit()
                     }
@@ -236,7 +257,7 @@ struct MileagePlanEditor: View {
                     draft.hotel.tiers.append(MileageHotelTier(spend: (draft.hotel.tiers.map(\.spend).max() ?? 0) + 500))
                 }
                 if draft.hotel.problem == nil {
-                    let points = draft.hotel.points(at: referenceSpend)
+                    let points = draft.hotel.points(at: earningCardSpend)
                     Label("预计年奖励 " + MileageText.number(points) + " 分", systemImage: "sparkles")
                         .font(.subheadline.weight(.medium)).foregroundStyle(Art.warmInk)
                 }

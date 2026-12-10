@@ -27,7 +27,12 @@ struct ReminderAgenda {
             seriesByFirstID[series.first.id] = series
             continuationIDs.formUnion(members.map(\.id).filter { $0 != series.first.id })
         }
-        upcoming = pending.filter { !continuationIDs.contains($0.id) }
+        upcoming = pending.filter { !continuationIDs.contains($0.id) }.sorted { a, b in
+            let first = a.schedule.date ?? .distantFuture
+            let second = b.schedule.date ?? .distantFuture
+            if first == second { return a.title.localizedCompare(b.title) == .orderedAscending }
+            return first < second
+        }
         self.seriesByFirstID = seriesByFirstID
         self.continuationIDs = continuationIDs
     }
@@ -52,7 +57,7 @@ struct ReminderAgenda {
                   current.cardID == continuation.cardID, current.bank == continuation.bank,
                   current.category == continuation.category, current.renewal == continuation.renewal,
                   current.target == continuation.target, current.progress == continuation.progress,
-                  current.progressUnit == continuation.progressUnit,
+                  current.progressUnit == continuation.progressUnit, current.spendingRule == continuation.spendingRule,
                   let start = original.dueDateComponents, let following = next.source?.dueDateComponents,
                   follows(start, following, interval: rule.interval) else { return nil }
         }
@@ -69,15 +74,25 @@ struct ReminderAgenda {
     }
 }
 
+// Local EventKit identifiers can change after an account refresh. Both a deep link
+// and an external identifier may be shared by multiple occurrences in a series.
+private enum ReminderIdentity: Hashable {
+    case benefit(UUID), external(String)
+
+    static func keys(link: UUID?, external: String?) -> [Self] {
+        var keys: [Self] = []
+        if let link { keys.append(.benefit(link)) }
+        if let external, !external.isEmpty { keys.append(.external(external)) }
+        return keys
+    }
+}
+
 extension Library {
     @MainActor
     func reconciling(_ snapshots: [ReminderSnapshot]) -> Library {
         var next = self
         let byReminderID = benefits.indices.reduce(into: [String: Int]()) { indices, index in
             if let id = benefits[index].reminderID { indices[id] = index }
-        }
-        let byBenefitID = benefits.indices.reduce(into: [UUID: Int]()) { indices, index in
-            indices[benefits[index].id] = index
         }
         var matched = Set<Int>()
         var unmatched: [ReminderSnapshot] = []
@@ -92,15 +107,47 @@ extension Library {
             }
         }
 
-        for source in unmatched {
+        var localByIdentity: [ReminderIdentity: [Int]] = [:]
+        var remoteCounts: [ReminderIdentity: Int] = [:]
+        var byBenefitID: [UUID: Int] = [:]
+        var claimedLinks = Set<UUID>()
+        if !unmatched.isEmpty {
+            for (index, old) in benefits.enumerated() {
+                byBenefitID[old.id] = index
+                let keys = ReminderIdentity.keys(link: old.source?.linkedBenefitID ?? old.id,
+                                                 external: old.source?.externalID)
+                for key in keys { localByIdentity[key, default: []].append(index) }
+            }
+            for source in snapshots {
+                for key in ReminderIdentity.keys(link: source.linkedBenefitID, external: source.externalID) {
+                    remoteCounts[key, default: 0] += 1
+                }
+            }
+        }
+
+        // On a first import the active occurrence gets the deep-link UUID. EventKit
+        // does not guarantee that active reminders precede completed ones in a fetch.
+        let ordered = unmatched.sorted { a, b in
+            if a.isCompleted != b.isCompleted { return !a.isCompleted }
+            let first = a.dueDate ?? .distantFuture
+            let second = b.dueDate ?? .distantFuture
+            return first == second ? a.id < b.id : first < second
+        }
+        for source in ordered {
             let link = source.linkedBenefitID
-            let candidates = benefits.indices.filter { index in
+            let keys = ReminderIdentity.keys(link: link, external: source.externalID)
+            let related = Set(keys.flatMap { localByIdentity[$0] ?? [] })
+            let candidates = related.filter { index in
                 let old = benefits[index]
                 guard !matched.contains(index) else { return false }
-                if old.source == nil { return old.id == link }
-                guard old.source?.dueDate == source.dueDate else { return false }
-                if let link, old.id == link || old.source?.linkedBenefitID == link { return true }
-                return source.externalID?.isEmpty == false && old.source?.externalID == source.externalID
+                guard let previous = old.source else { return old.id == link }
+                if let oldLink = previous.linkedBenefitID, let link, oldLink != link { return false }
+                if previous.dueDate == source.dueDate { return true }
+                // A uniquely identified one-off can be rescheduled on another device.
+                // A new period must not consume the history of a completed reminder.
+                return related.count == 1 && keys.allSatisfy { remoteCounts[$0] == 1 }
+                    && previous.recurrence.isEmpty && source.recurrence.isEmpty
+                    && !(previous.isCompleted && !source.isCompleted)
             }
             if candidates.count == 1, let index = candidates.first {
                 matched.insert(index)
@@ -128,7 +175,7 @@ extension Library {
                     benefit.renewal = template.renewal
                     benefit.target = template.target
                     benefit.progressUnit = template.progressUnit
-                } else if !next.benefits.contains(where: { $0.id == link }) {
+                } else if claimedLinks.insert(link).inserted {
                     benefit.id = link
                 }
             }

@@ -52,6 +52,25 @@ struct MileageAnnualFee: Codable, Equatable {
     }
 }
 
+struct MileageCompanionFee: Codable, Equatable {
+    var enabled = false
+    var fee = MileageAnnualFee()
+    var sharesQualifyingSpend = false
+    var separateQualifyingSpend: Double = 0
+
+    var allocatedBudget: Double {
+        enabled && fee.method == .spend && !sharesQualifyingSpend ? separateQualifyingSpend : 0
+    }
+
+    var problem: String? {
+        guard enabled else { return nil }
+        if fee.method == .spend, !sharesQualifyingSpend, !MileageInput.amount.contains(separateQualifyingSpend) {
+            return "请核对第二张卡的预计合格消费。"
+        }
+        return fee.problem.map { "第二张卡：" + $0 }
+    }
+}
+
 struct MileageBonusTier: Identifiable, Codable, Equatable {
     var id = UUID()
     var through: Double = 0
@@ -342,6 +361,12 @@ struct MileagePlan: Identifiable, Codable, Equatable {
     var notes = ""
     var sources: [MileageRuleSource] = []
     var hotelSettings: MileageHotelReward?
+    var companionSettings: MileageCompanionFee?
+
+    var companion: MileageCompanionFee {
+        get { companionSettings ?? MileageCompanionFee() }
+        set { companionSettings = newValue }
+    }
 
     var hotel: MileageHotelReward {
         get { hotelSettings ?? MileageHotelReward() }
@@ -353,7 +378,8 @@ struct MileagePlan: Identifiable, Codable, Equatable {
         guard !redemption.isEnabled || MileageInput.amount.contains(valuePerTenThousand),
               (0...100).contains(paymentFeePercent)
         else { return "请核对每万里程价值和手续费比例。" }
-        if let problem = annualFee.problem ?? earning.problem ?? package.problem ?? redemption.problem ?? hotel.problem { return problem }
+        if let problem = annualFee.problem ?? companion.problem { return problem }
+        if let problem = earning.problem ?? package.problem ?? redemption.problem ?? hotel.problem { return problem }
         if perks.contains(where: { !(0...10_000).contains($0.uses) || !MileageInput.amount.contains($0.valuePerUse)
             || !MileageInput.amount.contains($0.qualifyingSpend) || !MileageInput.amount.contains($0.monthlySpendMinimum ?? 0)
             || !MileageInput.amount.contains($0.copay ?? 0) || !(0...10_000).contains($0.usageLimit ?? 0) }) {
@@ -363,35 +389,53 @@ struct MileagePlan: Identifiable, Codable, Equatable {
     }
 
     func points(at spend: Double) -> Double {
-        let monthlySpend = spend / 12
-        return spend * earning.basePointsPerYuan + 12 * earning.monthlyBonus(for: monthlySpend)
+        let primarySpend = max(0, spend - companion.allocatedBudget)
+        let monthlySpend = primarySpend / 12
+        return primarySpend * earning.basePointsPerYuan + 12 * earning.monthlyBonus(for: monthlySpend)
             + package.annualPoints(monthlySpend: monthlySpend)
     }
 
     func estimate(at spend: Double) -> MileageEstimate {
+        let second = companion
+        let allocated = min(spend, second.allocatedBudget)
+        let primarySpend = spend - allocated
         let earned = points(at: spend)
-        let fee = annualFee.charge(spend: spend, points: earned)
-        let rawMiles = redemption.potentialMiles(from: max(0, earned - fee.points))
+        let fee = annualFee.charge(spend: primarySpend, points: earned)
+        let availablePoints = max(0, earned - fee.points)
+        let secondCharge = second.enabled ? second.fee.charge(
+            spend: second.sharesQualifyingSpend ? spend : allocated, points: availablePoints
+        ) : (cash: 0, points: 0)
+        let rawMiles = redemption.potentialMiles(from: max(0, availablePoints - secondCharge.points))
         let miles = redemption.usableMiles(rawMiles)
         let bonus = redemption.promotion.bonus(on: miles)
-        let hotelPoints = hotel.points(at: spend)
-        let unlocked = perks.filter { spend >= $0.spendThreshold }
-        return MileageEstimate(spend: spend, points: earned, feePoints: fee.points, rawMiles: rawMiles, baseMiles: miles,
+        let hotelPoints = hotel.points(at: primarySpend)
+        let unlocked = perks.filter { primarySpend >= $0.spendThreshold }
+        return MileageEstimate(spend: spend, primarySpend: primarySpend, companionSpend: allocated, points: earned, feePoints: fee.points + secondCharge.points, rawMiles: rawMiles, baseMiles: miles,
                                bonusMiles: bonus, mileageValue: (miles + bonus) * valuePerTenThousand / 10_000,
                                hotelPoints: hotelPoints, hotelValue: hotelPoints * hotel.valuePerThousand / 1_000,
                                perksValue: unlocked.reduce(0) { $0 + $1.value }, perksCost: unlocked.reduce(0) { $0 + $1.cost },
-                               annualFee: fee.cash, packageCost: package.annualCost, paymentFee: spend * paymentFeePercent / 100)
+                               primaryFee: fee.cash, companionFee: secondCharge.cash, packageCost: package.annualCost, paymentFee: spend * paymentFeePercent / 100)
     }
 
     func boundaries(through maximum: Double) -> [Double] {
-        var earningEnds = earning.monthlyBoundaries.map { $0 * 12 }
-        if let cap = package.capMonthlySpend { earningEnds.append(cap * 12) }
+        let second = companion
+        let allocation = second.allocatedBudget
+        var earningEnds = earning.monthlyBoundaries.map { allocation + $0 * 12 }
+        earningEnds.append(allocation)
+        if let cap = package.capMonthlySpend { earningEnds.append(allocation + cap * 12) }
         let earningSpans = Set(earningEnds.filter { $0 > 0 && $0 < maximum } + [0, maximum]).sorted()
-        var amounts = earningSpans + perks.map(\.spendThreshold) + hotel.boundaries
-        if annualFee.method == .spend { amounts.append(annualFee.spend) }
+        var amounts = earningSpans + (perks.map(\.spendThreshold) + hotel.boundaries).map { allocation + $0 }
+        if annualFee.method == .spend { amounts.append(allocation + annualFee.spend) }
+        if second.enabled && second.fee.method == .spend &&
+            (second.sharesQualifyingSpend || allocation >= second.fee.spend) {
+            amounts.append(second.fee.spend)
+        }
+        // Each fee may consume points before redemption. Include the original thresholds
+        // and their offsets for every possible combination of qualifying fee waivers.
         var pointThresholds = redemption.pointsBoundaries
-        if annualFee.method == .points {
-            pointThresholds += [annualFee.points] + redemption.pointsBoundaries.map { $0 + annualFee.points }
+        let fees = second.enabled ? [annualFee, second.fee] : [annualFee]
+        for fee in fees where fee.method == .points {
+            pointThresholds += [fee.points] + pointThresholds.map { $0 + fee.points }
         }
         for threshold in pointThresholds {
             for (lo, hi) in zip(earningSpans, earningSpans.dropFirst()) {
@@ -415,6 +459,8 @@ enum MileageInput {
 
 struct MileageEstimate {
     let spend: Double
+    let primarySpend: Double
+    let companionSpend: Double
     let points: Double
     let feePoints: Double
     let rawMiles: Double
@@ -425,7 +471,9 @@ struct MileageEstimate {
     let hotelValue: Double
     let perksValue: Double
     let perksCost: Double
-    let annualFee: Double
+    let primaryFee: Double
+    let companionFee: Double
+    var annualFee: Double { primaryFee + companionFee }
     let packageCost: Double
     let paymentFee: Double
 

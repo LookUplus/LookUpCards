@@ -202,7 +202,9 @@ enum EditSheet: Identifiable {
     }
 }
 
+#if !LOOKUP_CARDS_TESTS
 @main
+#endif
 struct LookUpCardsApp: App {
     @StateObject private var library = CardLibrary()
     @AppStorage("cardAppearance") private var appearance = "system"
@@ -266,8 +268,9 @@ struct Dashboard: View {
 
     private var cards: [Card] { library.data.cards }
     private var benefits: [Benefit] { library.data.visibleBenefits }
-    private var agenda: ReminderAgenda { ReminderAgenda(benefits) }
-    private var upcoming: [Benefit] { agenda.upcoming.sorted(by: dueFirst) }
+    private var agenda: ReminderAgenda { library.reminderAgenda }
+    private var upcoming: [Benefit] { agenda.upcoming }
+    private var showingSearch: Bool { !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var banks: [String] {
         Set((cards.map(\.bank) + benefits.map(\.bank) + (library.data.bankProfiles ?? []).map(\.name)).map(BankBrand.displayName(for:)))
             .filter { !$0.isEmpty }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
@@ -297,6 +300,7 @@ struct Dashboard: View {
                             .frame(maxWidth: .infinity, alignment: .top)
                     }
                     .scrollIndicators(.automatic)
+                    .id(showingSearch ? nil : Optional(page))
                     if let benefit = benefits.first(where: { $0.id == selectedBenefit }) {
                         Divider()
                         benefitInspector(benefit).frame(width: 330)
@@ -436,7 +440,7 @@ struct Dashboard: View {
     }
 
     private func nav(_ destination: WorkspacePage, icon: String, count: Int? = nil) -> some View {
-        let selected = page == destination && search.isEmpty
+        let selected = page == destination && !showingSearch
         return Button { navigate(destination) } label: {
             HStack(spacing: 9) {
                 Group {
@@ -478,6 +482,7 @@ struct Dashboard: View {
                     .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(Art.muted)
                     .keyboardShortcut("f", modifiers: .command).help("搜索 · ⌘F")
                 TextField("搜索卡片或权益", text: $search)
+                    .help("可组合银行简称、卡名、尾号或权益，例如「建行 年费」")
                     .textFieldStyle(.plain).frame(minWidth: 126, idealWidth: 166, maxWidth: 196)
                     .focused($searchFocused)
                     .onExitCommand { search = ""; searchFocused = false }
@@ -527,7 +532,7 @@ struct Dashboard: View {
     }
 
     @ViewBuilder private var mainContent: some View {
-        if !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if showingSearch {
             searchResults
         } else {
             switch page {
@@ -808,18 +813,11 @@ struct Dashboard: View {
     }
 
     private var searchResults: some View {
-        let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let bank = BankBrand.match(term)?.name
-        let groupedFollowers = agenda.continuationIDs
-        let hits = benefits.filter {
-            guard !groupedFollowers.contains($0.id) else { return false }
-            return BankBrand.displayName(for: $0.bank) == bank ||
-                "\($0.title) \($0.bank) \(BankBrand.displayName(for: $0.bank)) \($0.details)".localizedCaseInsensitiveContains(term)
-        }.sorted(by: dueFirst)
-        let found = cards.filter {
-            let limit = $0.limit ?? ""
-            return $0.displayBank == bank ||
-                "\($0.name) \($0.bank) \($0.displayBank) \($0.network) \($0.lastFour) \($0.kind.title) \(limit)".localizedCaseInsensitiveContains(term)
+        let results = library.searchIndex.results(for: search)
+        let found = results.cards
+        let hits = results.benefits.sorted {
+            if $0.isCompleted != $1.isCompleted { return !$0.isCompleted }
+            return dueFirst($0, $1)
         }
         return VStack(alignment: .leading, spacing: 18) {
             header("搜索结果", detail: "\(hits.count) 条权益 · \(found.count) 张卡片")

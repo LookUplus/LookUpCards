@@ -36,6 +36,7 @@ struct SpendCatalog {
 
     private func transactions(_ cards: [Card], _ channels: Set<SpendChannel>, currency: SpendCurrency = .cny,
                               interval: DateInterval? = nil, issuerWide: Bool = false, includeGross: Bool = false) -> [SpendEntry] {
+        guard !cards.isEmpty else { return [] }
         let ids = Set(cards.map(\.id))
         let banks = Set(cards.map { BankBrand.displayName(for: $0.bank) })
         let period = interval ?? month.interval
@@ -65,16 +66,18 @@ struct SpendCatalog {
 
     private func goal(_ progress: SpendGoalProgress, _ title: String, cards: [Card], channels: Set<SpendChannel> = Set(SpendChannel.allCases),
                       reward: String, rule: String, status: SpendStatus? = nil, source: String? = nil,
-                      enroll: Bool = false, sharedEnrollment: String? = nil, enrollmentMonth: SpendMonth? = nil, carryover: Bool = false,
+                      enroll: Bool = false, sharedEnrollment: String? = nil, enrollmentMonths: [SpendMonth]? = nil, carryover: Bool = false,
                       alternative: Bool = false, meters: [SpendMeter] = [], plan: String? = nil,
                       remaining: String? = nil, tiers: [String] = [], estimate: String? = nil,
                       achievedLabel: String? = nil) -> SpendGoal {
-        let key = enroll ? ledger.enrollmentKey(sharedEnrollment ?? progress.goalID, enrollmentMonth ?? month) : nil
-        let enrolled = key.map(ledger.enrolled.contains) ?? false
+        let keys = enroll ? (enrollmentMonths ?? [month]).map {
+            ledger.enrollmentKey(sharedEnrollment ?? progress.goalID, $0)
+        } : []
+        let enrolled = !ledger.enrolled.isDisjoint(with: keys)
         return SpendGoal(id: progress.goalID, bank: BankBrand.displayName(for: cards.first?.bank ?? ""), title: title, reward: reward, rule: rule,
                          status: status ?? renewal, cardIDs: Set(cards.map(\.id)), channels: channels,
                          progress: progress,
-                         source: source.flatMap(URL.init(string:)), enrollmentKey: key, enrolled: enrolled,
+                         source: source.flatMap(URL.init(string:)), enrollmentKeys: keys, enrolled: enrolled,
                          carryover: carryover, alternative: alternative, meters: meters,
                          planningAmount: plan, remainingAmount: remaining, unlockedTiers: tiers, estimate: estimate,
                          achievedLabel: achievedLabel)
@@ -130,7 +133,7 @@ struct SpendCatalog {
             var result = goal(progress, benefit.title, cards: eligible, channels: channels,
                               reward: rule.reward.isEmpty ? "消费达标" : rule.reward, rule: summary,
                               status: .confirmed, source: benefit.renewal?.sources.first?.absoluteString,
-                              enroll: rule.requiresEnrollment, enrollmentMonth: SpendMonth(interval.start),
+                              enroll: rule.requiresEnrollment, enrollmentMonths: [SpendMonth(interval.start)],
                               carryover: rule.period != .monthly, meters: meters)
             result.benefitID = benefit.id
             result.replacesTemplate = rule.replacesTemplate
@@ -298,6 +301,7 @@ struct SpendCatalog {
             goal(online, "快捷支付 · 基础积分", cards: bank, channels: SpendChannel.seven, reward: "每合格 ¥1 计 1 分",
                  rule: "报名｜在掌银报名当年快捷支付积分累计。\n口径｜指定快捷渠道按农行实际发分统计。\n核对｜邀约和多倍券的生效日、加赠上限与叠加方式看各活动页。",
                  source: "https://www.abchina.com/cn/CreditCard/Special0ffers/All/kjzf20251230.htm", enroll: true,
+                 enrollmentMonths: (1...12).map { SpendMonth(year: month.year, month: $0) },
                  estimate: "合格消费 \(funds(online.value())) · 基础积分约 \((online.value(wholeYuan: true) / 100).formatted()) 分")
         ]
         if month <= SpendMonth(year: 2027, month: 1) {
@@ -309,7 +313,7 @@ struct SpendCatalog {
                               reward: "活动期最高 50,000 加赠分",
                               rule: "报名｜12 月受邀主卡须于月底前报名。\n期限｜从报名生效起至 2027/1/31，累计合格微信消费。\n口径｜同一活动窗口合计封顶，生效日及达标金额以银行统计为准。",
                               status: .limited, source: "https://www.abchina.com/cn/PersonalServices/ABCPromotion/National/jfwb20261130.htm",
-                              enroll: true, enrollmentMonth: .first, carryover: true,
+                              enroll: true, enrollmentMonths: [.first], carryover: true,
                               meters: [amount("活动期合格微信", invite.value(wholeYuan: true), 10000)], plan: "约 ¥10,000 微信"))
         }
         return goals
@@ -487,7 +491,8 @@ struct SpendCatalog {
             goal(pulseProgress, "Pulse · 内地澳门额外奖赏", cards: pulse, channels: pulseChannels,
                  reward: "2026 下半年额外 2% 奖赏钱，半年合资格上限 HK$80,000",
                  rule: "报名｜先登记。在内地、澳门使用绑定该卡的合资格移动支付或银联二维码。\n口径｜将银行折算后的港元金额填入，按半年度活动窗口累计。\n核对｜2027 年按近期档位暂排，续期与上限看 Reward+。",
-                 source: "https://www.redhotoffers.hsbc.com.hk/sc/latest-offers/red-hot-overseas-spending-rewards/", enroll: true, carryover: true,
+                 source: "https://www.redhotoffers.hsbc.com.hk/sc/latest-offers/red-hot-overseas-spending-rewards/", enroll: true,
+                 enrollmentMonths: (0..<6).map { SpendMonth(year: month.year, month: SpendMonth(halfStart).month + $0) }, carryover: true,
                  meters: [amount("半年合资格签账", pulseProgress.value(), 80000, currency: .hkd)], plan: "半年共 HK$80,000")
         ]
     }

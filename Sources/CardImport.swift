@@ -195,7 +195,7 @@ enum CardImport {
                 kind = .number
             case ("notesplain", _):
                 kind = .notes
-            case (_, "account type"), (_, "账户类型"):
+            case (_, "account type"), (_, "账户类型"), (_, "帳戶類型"), (_, "賬戶類型"):
                 kind = .accountType
             default:
                 kind = .other
@@ -216,7 +216,14 @@ enum CardImport {
 
     private static func isDebit(_ text: String) -> Bool {
         let text = text.lowercased()
-        return ["储蓄卡", "儲蓄卡", "借记卡", "借記卡", "社保卡", "社會保障卡", "社会保障卡", "debit card", "savings card", "atm card"].contains(where: text.contains) || text == "debit"
+        let names = ["储蓄卡", "儲蓄卡", "借记卡", "借記卡", "扣账卡", "扣賬卡", "扣帳卡",
+                     "社保卡", "社會保障卡", "社会保障卡", "savings card", "atm card"]
+        if names.contains(where: text.contains) { return true }
+        // Common network labels include “Visa Debit” and “Debit Mastercard”.
+        // Restrict a standalone debit marker to network names or explicit card labels.
+        if text == "debit" || text.contains("debit card") { return true }
+        let words = text.split { !$0.isLetter }
+        return words.contains("debit") && !words.contains("credit") && CardNetwork.match(text) != nil
     }
 
     private static func safeMetadata(_ text: String) -> String {

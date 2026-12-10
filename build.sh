@@ -2,8 +2,12 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")" && pwd)"
+architectures=("$(uname -m)")
+if [[ "${1:-}" == "--universal" ]]; then
+    architectures=(arm64 x86_64)
+    shift
+fi
 destination="${1:-$root/outputs/LookUp Cards.app}"
-arch="$(uname -m)"
 developer="${LOOKUP_CARDS_DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 export DEVELOPER_DIR="$developer"
 modules="$root/work/Modules"
@@ -31,10 +35,21 @@ xcrun actool "$scratch/AppIcon.icon" --compile "$bundle/Contents/Resources" \
     --output-partial-info-plist "$scratch/icon-info.plist" --output-format human-readable-text
 icon_name=$(/usr/bin/plutil -extract CFBundleIconName raw "$scratch/icon-info.plist")
 /usr/bin/plutil -insert CFBundleIconName -string "$icon_name" "$bundle/Contents/Info.plist"
-xcrun swiftc -parse-as-library -swift-version 6 -Xfrontend -disable-sandbox \
-    -file-prefix-map "$root=LookUpCards" \
-    -target "$arch-apple-macosx14.0" -sdk "$(xcrun --sdk macosx --show-sdk-path)" \
-    -module-cache-path "$modules" "$root"/Sources/*.swift -o "$bundle/Contents/MacOS/LookUpCards"
+sdk="$(xcrun --sdk macosx --show-sdk-path)"
+executables=()
+for arch in "${architectures[@]}"; do
+    executable="$scratch/LookUpCards-$arch"
+    xcrun swiftc -parse-as-library -swift-version 6 -Xfrontend -disable-sandbox \
+        -file-prefix-map "$root=LookUpCards" \
+        -target "$arch-apple-macosx14.0" -sdk "$sdk" -module-cache-path "$modules" \
+        "$root"/Sources/*.swift -o "$executable"
+    executables+=("$executable")
+done
+if [[ ${#executables[@]} == 1 ]]; then
+    mv "${executables[0]}" "$bundle/Contents/MacOS/LookUpCards"
+else
+    xcrun lipo -create "${executables[@]}" -output "$bundle/Contents/MacOS/LookUpCards"
+fi
 
 /usr/bin/codesign --force --sign - --timestamp=none "$bundle"
 /usr/bin/ditto --noextattr --norsrc "$bundle" "$destination"

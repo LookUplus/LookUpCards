@@ -201,13 +201,13 @@ final class ReceiptInbox: ObservableObject {
         }
         guard let amount = values["amount"].flatMap(SpendMoney.cents),
               let date = values["date"].flatMap(PaymentReceipt.parseDate),
-              SpendMonth.supported.contains(SpendMonth(date)),
+              SpendMonth.entryDates.contains(date),
               let currency = values["currency"].flatMap(SpendCurrency.init),
               let card = values["card"].flatMap(UUID.init(uuidString:)),
               page.cards.contains(where: { $0.id == card }),
               let channel = values["channel"].flatMap(SpendChannel.init),
               let scene = values["scene"].flatMap(SpendScene.init) else {
-            return retry("请核对金额、信用卡、支付渠道和日期。消费日期可选至 2027 年 12 月。")
+            return retry("请核对实付金额、信用卡、支付渠道及可选日期。")
         }
         let orderText = values["order"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let order = SpendMoney.cents(orderText)
@@ -221,10 +221,12 @@ final class ReceiptInbox: ObservableObject {
             return page.duplicate(saved)
         }
         let merchant = String((values["merchant"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(100))
+        // Older pages used the same field for both the recipient and the merchant.
+        let recipient = String((values["recipient"] ?? merchant).trimmingCharacters(in: .whitespacesAndNewlines).prefix(100))
         let entry = SpendEntry(id: id, cardID: card, amount: amount, currency: currency, date: date,
                                channel: channel, scene: scene, counts: values["counts"] == "yes",
                                memo: merchant, orderAmount: order, receiptFingerprint: fingerprint,
-                               recipient: merchant.isEmpty ? nil : merchant)
+                               recipient: recipient.isEmpty ? nil : recipient)
         if let draft, let similar = similarEntry(to: entry), values["distinct"] != similar.id.uuidString {
             return review(id, draft: draft, page: page, values: values, issue: "核对原记录后再确认是否保存。",
                           similar: similar)
@@ -237,8 +239,8 @@ final class ReceiptInbox: ObservableObject {
 
     private func savedPage(_ entry: SpendEntry, _ page: ReceiptPage) -> ReceiptResponse {
         let amount = SpendMoney.label(entry.amount, entry.currency)
-        let status = entry.counts ? "大额流水与权益进度已更新。" : "已保存到大额流水。"
-        return page.page("已记账", body: "<section><h2 class=saved-amount>\(amount)</h2><p>\(status)</p><a class=primary href=\(page.root)>再记一笔</a></section>")
+        let status = entry.counts ? "已保存到大额流水，符合条件的权益会累计这笔消费。" : "已保存到大额流水。"
+        return page.page("已记账", body: "<section><h2 class=saved-amount>\(amount)</h2><p>\(page.transactionDescription(entry))</p><p>\(status)</p><a class=primary href=\(page.root)>再记一笔</a></section>")
     }
 
     private static func fields(_ data: Data) -> [String: String]? {

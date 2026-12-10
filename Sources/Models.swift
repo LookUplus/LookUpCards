@@ -261,8 +261,8 @@ enum CardMatching {
         ("建设银行", ["建行", "建设", "大山白", "尊享白金", "龙卡", "正青春", "时光好礼"]),
         ("招商银行", ["招行", "招商", "鸟白", "华住", "自由人生"]),
         ("农业银行", ["农行", "农业", "农银"]),
-        ("中信银行", ["中信", "Safari", "悦卡", "9分享兑", "9 分享兑"]),
-        ("平安银行", ["平安", "精英白", "悦享", "积分包", "支付升级礼"]),
+        ("中信银行", ["中信", "悦卡", "9分享兑", "9 分享兑"]),
+        ("平安银行", ["平安", "精英白", "悦享", "支付升级礼"]),
         ("兴业银行", ["兴业", "行悠白", "悠逸", "龙珠"]),
         ("汇丰银行", ["汇丰银行（中国）", "汇丰银行(中国)", "汇丰中国", "HSBC China"]),
         ("滙豐銀行", ["汇丰香港", "滙豐", "匯豐", "HSBC", "Pulse", "最紅自主", "最红自主"]),
@@ -303,9 +303,20 @@ enum CardMatching {
 
     static func bank(in text: String) -> String {
         if let brand = BankBrand.match(text) { return brand.name }
-        if let prefix = text.split(separator: "｜", maxSplits: 1).first, let brand = BankBrand.match(String(prefix)) {
-            return brand.name
-        }
+        let issuer = text.split(separator: "｜", maxSplits: 1).first.map(String.init) ?? text
+        if let brand = BankBrand.match(issuer) { return brand.name }
+        // Prefer a named issuer over a product nickname shared by multiple banks.
+        let prefix = issuer.trimmingCharacters(in: .whitespacesAndNewlines)
+        let brand = BankBrand.all.compactMap { brand -> (name: String, length: Int)? in
+            let length = ([brand.name] + brand.aliases).filter { alias in
+                guard let match = prefix.range(of: alias, options: [.anchored, .caseInsensitive, .widthInsensitive]) else { return false }
+                if alias.last?.isASCII == true, let next = prefix[match.upperBound...].first,
+                   next.isASCII && next.isLetter { return false }
+                return true
+            }.map(\.count).max()
+            return length.map { (brand.name, $0) }
+        }.max { $0.length < $1.length }
+        if let brand { return brand.name }
         return names.first(where: { entry in entry.aliases.contains { text.localizedCaseInsensitiveContains($0) } })?.bank ?? ""
     }
 

@@ -79,6 +79,15 @@ struct ReminderSnapshot: Codable, Equatable, Identifiable, Sendable {
         return ReminderLink.benefitID(link)
     }
 
+    func verifyOccurrence(matches original: ReminderSnapshot, allowingRecurrence replacement: [ReminderRepeat]? = nil) throws {
+        guard dueDateComponents == original.dueDateComponents,
+              startDateComponents == original.startDateComponents,
+              isCompleted == original.isCompleted,
+              recurrence == original.recurrence || recurrence == replacement else {
+            throw RemindersBridgeError.occurrenceChanged
+        }
+    }
+
     func exactDeletionTarget(in snapshots: [ReminderSnapshot]) throws -> ReminderSnapshot? {
         let matches = snapshots.filter { $0.id == id }
         if let current = matches.first {
@@ -88,9 +97,11 @@ struct ReminderSnapshot: Codable, Equatable, Identifiable, Sendable {
         // EventKit can replace local identifiers. Let reconciliation resolve the new
         // identifier before the user confirms another destructive write.
         if snapshots.contains(where: { candidate in
-            candidate.dueDate == dueDate
-                && ((externalID?.isEmpty == false && candidate.externalID == externalID)
-                    || (linkedBenefitID != nil && candidate.linkedBenefitID == linkedBenefitID))
+            let sharedID = externalID?.isEmpty == false && candidate.externalID == externalID
+                || (linkedBenefitID != nil && candidate.linkedBenefitID == linkedBenefitID)
+            let possiblyRescheduled = recurrence.isEmpty && candidate.recurrence.isEmpty
+                && !(isCompleted && !candidate.isCompleted)
+            return sharedID && (candidate.dueDate == dueDate || possiblyRescheduled)
         }) {
             throw RemindersBridgeError.deletionChanged
         }
@@ -214,11 +225,12 @@ final class RemindersBridge {
 
         if before.title == title, before.notes == newNotes ?? "", before.url == newURL,
            recurrence == nil || before.recurrence == recurrence {
+            try before.verifyOccurrence(matches: original, allowingRecurrence: recurrence)
             return before
         }
 
         try verifyContent(before, matches: original)
-        try verifyOccurrence(before, matches: original)
+        try before.verifyOccurrence(matches: original)
         reminder.title = title
         reminder.notes = newNotes
         reminder.url = newURL
@@ -232,6 +244,7 @@ final class RemindersBridge {
         let list = try calendar(writing: true)
         let reminder = try existingReminder(id: original.id, externalID: original.externalID, in: list)
         let before = ReminderSnapshot(reminder)
+        try before.verifyOccurrence(matches: original)
         let newURL = before.url?.scheme == ReminderLink.scheme ? nil : before.url
         if before.title == title, before.notes == notes, before.url == newURL {
             return before
@@ -290,11 +303,8 @@ final class RemindersBridge {
         if let expected = draft.expected, !isNew {
             let current = ReminderSnapshot(reminder)
             try verifyContent(current, matches: expected)
-            guard current.dueDateComponents == expected.dueDateComponents,
-                  current.startDateComponents == expected.startDateComponents,
-                  current.recurrence == expected.recurrence,
-                  current.isCompleted == expected.isCompleted,
-                  (draft.alarms == nil || current.alarms == expected.alarms) else {
+            try current.verifyOccurrence(matches: expected)
+            if draft.alarms != nil && current.alarms != expected.alarms {
                 throw RemindersBridgeError.occurrenceChanged
             }
         }
@@ -394,15 +404,6 @@ final class RemindersBridge {
     private func verifyContent(_ current: ReminderSnapshot, matches original: ReminderSnapshot) throws {
         guard current.title == original.title, current.notes == original.notes, current.url == original.url else {
             throw RemindersBridgeError.itemChanged
-        }
-    }
-
-    private func verifyOccurrence(_ current: ReminderSnapshot, matches original: ReminderSnapshot) throws {
-        guard current.dueDateComponents == original.dueDateComponents,
-              current.startDateComponents == original.startDateComponents,
-              current.recurrence == original.recurrence,
-              current.isCompleted == original.isCompleted else {
-            throw RemindersBridgeError.occurrenceChanged
         }
     }
 
