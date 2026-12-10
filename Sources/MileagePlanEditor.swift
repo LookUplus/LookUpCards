@@ -112,7 +112,11 @@ struct MileagePlanEditor: View {
         case .fixed:
             EmptyView()
         case .spend:
-            number("免年费所需合格消费", value: fee.spend, unit: "元")
+            HStack(alignment: .top, spacing: 12) {
+                number("免年费所需合格消费", value: fee.spend, unit: "元")
+                integer("统计月份", value: fee.qualifyingMonths, unit: "月")
+            }
+            hint("年预算按月均摊，只用统计月份内的预计消费判断减免。")
         case .points:
             HStack(alignment: .top, spacing: 12) {
                 number("抵扣所需积分", value: fee.points, unit: "分")
@@ -148,6 +152,10 @@ struct MileagePlanEditor: View {
                     }
                 }
                 Button("添加发分档", systemImage: "plus") { addTier() }
+                DisclosureGroup("生日月积分") {
+                    number("生日月每元额外积分", value: $draft.earning.birthdayRate, unit: "分/元")
+                    hint("填 0 时全年沿用普通分档。填写后，生日月按此倍率发放额外积分，与普通月使用相同的月上限。")
+                }
                 hint("上限只限制额外发分。上限填写 0 表示不限，最后分档填写 0 元覆盖其余消费。")
             }
             section("独立付费积分包", icon: "shippingbox") {
@@ -243,7 +251,8 @@ struct MileagePlanEditor: View {
                     number("预计月指定消费", value: $draft.hotel.monthlyDesignated, unit: "元")
                     number("总消费达标即送", value: $draft.hotel.baseMonthlyPoints, unit: "分")
                 }
-                hint("指定消费包含在月总消费中。总消费达标后，取指定消费达成的最高档，另加总消费达标即送的积分。")
+                Toggle("指定消费档可独立达标", isOn: $draft.hotel.designatedEarnsIndependently)
+                hint("指定消费计入月总消费。各指定消费档取已达最高档的累计奖励。")
                 ForEach($draft.hotel.tiers) { $tier in
                     HStack(alignment: .bottom, spacing: 12) {
                         number("其中指定消费满", value: $tier.spend, unit: "元")
@@ -255,6 +264,14 @@ struct MileagePlanEditor: View {
                 }
                 Button("添加指定消费档位", systemImage: "plus") {
                     draft.hotel.tiers.append(MileageHotelTier(spend: (draft.hotel.tiers.map(\.spend).max() ?? 0) + 500))
+                }
+                DisclosureGroup("境外消费加赠") {
+                    HStack(alignment: .top, spacing: 12) {
+                        number("境外门槛", value: $draft.hotel.overseas.minimum, unit: "元")
+                        number("预计月境外消费", value: $draft.hotel.overseas.expectedSpend, unit: "元")
+                        number("额外奖励", value: $draft.hotel.overseas.points, unit: "分")
+                    }
+                    hint("月总消费与其中境外消费同时达标时计入。境外门槛填 0 时关闭。")
                 }
                 if draft.hotel.problem == nil {
                     let points = draft.hotel.points(at: earningCardSpend)
@@ -281,15 +298,14 @@ struct MileagePlanEditor: View {
                 HStack {
                     Label(perk.kind.rawValue, systemImage: perk.kind.icon).font(.subheadline.weight(.semibold))
                     Spacer()
+                    Toggle("计入估值", isOn: $perk.isIncluded).toggleStyle(.checkbox)
                     let id = perk.id
                     Button(role: .destructive) { draft.perks.removeAll { $0.id == id } } label: {
                         Image(systemName: "minus.circle")
                     }.buttonStyle(.borderless).accessibilityLabel("移除 " + perk.title)
                 }
-                if perk.kind == .custom {
-                    EditorField(title: "权益名称") {
-                        TextField("权益名称", text: $perk.name).labelsHidden().textFieldStyle(.roundedBorder)
-                    }
+                EditorField(title: "权益名称（选填）") {
+                    TextField(perk.kind.rawValue, text: $perk.name).labelsHidden().textFieldStyle(.roundedBorder)
                 }
                 if perk.kind == .delayInsurance {
                     number("预计年度保障价值", value: $perk.valuePerUse, unit: "元")
@@ -305,6 +321,14 @@ struct MileagePlanEditor: View {
                 HStack(alignment: .top, spacing: 12) {
                     number("解锁所需年消费", value: $perk.qualifyingSpend, unit: "元")
                     number("解锁所需月消费", value: defaultValue($perk.monthlySpendMinimum), unit: "元")
+                }
+                DisclosureGroup("或按月合格笔数解锁") {
+                    HStack(alignment: .top, spacing: 12) {
+                        integer("所需笔数", value: $perk.monthlyPurchases.count, unit: "笔")
+                        number("每笔最低", value: $perk.monthlyPurchases.minimum, unit: "元")
+                        integer("预计每月合格", value: $perk.monthlyPurchases.expectedCount, unit: "笔")
+                    }
+                    hint("每月合格笔数与月消费金额达到其中一项即可。所需笔数填 0 可关闭此条件。")
                 }
             }
             if !draft.perks.isEmpty {

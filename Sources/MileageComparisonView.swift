@@ -23,7 +23,7 @@ struct MileageComparisonView: View {
     @State private var hidden: Set<UUID> = []
 
     private var comparison: MileageComparison {
-        library.data.mileageComparison ?? MileageComparison()
+        library.data.mileageComparison ?? MileageExamples.comparison(cards: library.data.cards)
     }
 
     var body: some View {
@@ -65,7 +65,7 @@ struct MileageComparisonView: View {
             if model.plans.isEmpty {
                 HStack(spacing: 10) {
                     Image(systemName: "airplane.circle").font(.title2).foregroundStyle(Art.lavender)
-                    Text("新建方案，或选择内置示例开始测算。").foregroundStyle(Art.muted)
+                    Text("添加一套卡片组合开始测算。").foregroundStyle(Art.muted)
                 }.padding(18).frame(maxWidth: .infinity, alignment: .leading).modifier(Panel())
             }
             ForEach(model.plans.filter { $0.problem != nil }) { plan in
@@ -399,7 +399,7 @@ private struct MileageResultCard: View {
                         detail("使用权益估值", MileageText.money(estimate.perksValue))
                         ForEach(plan.perks) { perk in
                             let unlocked = estimate.primarySpend >= perk.spendThreshold
-                            detail(perk.title, MileageText.money(unlocked ? perk.value : 0))
+                            detail(perk.title, perk.isIncluded ? MileageText.money(unlocked ? perk.value : 0) : "未计入")
                         }
                     }
                     if plan.companion.enabled {

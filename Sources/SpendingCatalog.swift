@@ -22,7 +22,7 @@ struct SpendCatalog {
     var goals: [SpendGoal] {
         let saved = savedBenefitGoals()
         let replaced = Set(saved.compactMap(\.replacesTemplate))
-        let templates = cibMileageGoals() + ccbGoals() + abcGoals() + citicGoals() + pingAnGoals() + otherGoals()
+        let templates = [cibDrawGoal()] + cibMileageGoals() + ccbGoals() + abcGoals() + citicGoals() + pingAnGoals() + otherGoals()
         return saved + templates.filter { !$0.cardIDs.isEmpty && !replaced.contains($0.id) }
     }
 
@@ -141,6 +141,26 @@ struct SpendCatalog {
         }
     }
 
+    private func cibDrawGoal() -> SpendGoal {
+        let bank = cards("兴业银行")
+        let channels = SpendChannel.seven.union([.unionPay])
+        let entries = transactions(bank, channels, issuerWide: true)
+        let p = progress("cib-six-draw", .amount("合格线上原始消费", entries.map { entry in
+            var counted = entry
+            counted.amount = entry.orderAmount ?? entry.amount
+            return counted
+        }), .purchases("合格线上笔数", entries))
+        let purchases = p.value("purchases")
+        let total = p.value()
+        let tiers = purchases >= 6 ? [3000, 6000].filter { total >= $0 * 100 }.map { funds($0 * 100) + " 档" } : []
+        return goal(p, "六积分月刷月有礼", cards: bank, channels: channels,
+                    reward: "两档各付 6 积分抽刷卡金券包",
+                    rule: "活动按客户合并。每月线上消费满 6 笔，总额满 ¥3,000 或 ¥6,000 可解锁相应档，两档可兼得。刷卡金抵扣按原始金额，退款与未入账交易依银行进度校准。云闪付仅计合格线上二维码。第四季度消费至 2026/12/31，12 月取得的资格可至 2027/1/31 兑奖。2027 新一期需核实。",
+                    source: "https://creditcard.cib.com.cn/promotion/national/20261008.html", enroll: month.year >= 2027,
+                    meters: [count("合格线上笔数", Int(purchases), 6), amount("线上累计", total, 6000)],
+                    plan: "6 笔且 ¥3,000／¥6,000", tiers: tiers)
+    }
+
     private func cibMileageGoals() -> [SpendGoal] {
         let eligible = cards("兴业银行").filter { card in
             card.name.contains("悠逸商旅") || (card.name.contains("行卡") && card.name.contains("悠"))
@@ -154,18 +174,21 @@ struct SpendCatalog {
             let progress = progress("cib-annual-miles-\(card.id.uuidString.lowercased())",
                                     .entered("本卡可用积分余额", id: "balance", unit: .points),
                                     .entered("本年已按 10:1 兑换", id: "redeemed", unit: .miles, maximum: mileLimit),
+                                    .entered("本年已按 13:1 兑换厦航奖励积分", id: "xiamen", unit: .points, maximum: pointLimit / 13),
                                     interval: interval)
             let balance = progress.value("balance")
             let redeemed = progress.value("redeemed")
-            let milesLeft = mileLimit - redeemed
-            let missingPoints = max(0, milesLeft * ratio - balance)
-            let redeemable = min(milesLeft, balance / ratio) / 500 * 500
+            let usedPoints = min(pointLimit, redeemed * ratio + progress.value("xiamen") * 13)
+            let unusedPoints = pointLimit - usedPoints
+            let missingPoints = max(0, unusedPoints - balance)
+            let availablePoints = min(unusedPoints, balance)
+            let redeemable = availablePoints / ratio / 500 * 500
             let hasBalance = progress.checkpoint?.values["balance"] != nil
             let detail: String?
-            if milesLeft == 0 {
+            if unusedPoints == 0 {
                 detail = "本年已用 \(pointLimit.formatted()) 分"
             } else if hasBalance {
-                detail = "当前余额可兑 \(redeemable.formatted()) 里程 · 年度额度剩 \(milesLeft.formatted())"
+                detail = "当前可兑 \(redeemable.formatted()) 里程，或 \((availablePoints / 13).formatted()) 厦航奖励积分"
             } else {
                 detail = "填写本卡可用积分后查看差额"
             }
@@ -174,15 +197,15 @@ struct SpendCatalog {
             let source = card.name.contains("悠逸商旅")
                 ? "https://creditcard.cib.com.cn/apply/products/BJseries/yysl.html"
                 : "https://creditcard.cib.com.cn/apply/products/BJseries/XKseries/xing1.html"
-            return goal(progress, title, cards: [card], reward: "10:1 兑换 · 每年优惠 10,000 里程", rule: """
-                口径｜逐卡、按自然年记录。积分进度由本卡可用余额和本年已按 10:1 兑换所用积分构成。仍有效的上年余额可以填入本年。
-                达标｜每卡年度优惠积分上限为 100,000 分。估算可兑里程按 500 里程的整数倍显示。
+            return goal(progress, title, cards: [card], reward: "每卡每年优惠兑换共用 100,000 银行积分", rule: """
+                口径｜逐卡、按自然年记录。积分进度由本卡可用余额和本年两种比例已消耗的银行积分构成。仍有效的上年余额可以填入本年。
+                达标｜每卡年度优惠积分上限为 100,000 分。国航、东航、南航、海航、国泰 10:1，500 里程起；厦航 13:1，1 奖励积分起。
                 核对｜填入兴业生活 App 的本卡可用积分余额与本年兑换记录。兑前核对航司、余额及剩余额度。
                 """, status: .confirmed, source: source, carryover: true,
                 meters: [SpendMeter(label: "积分达标", value: pointLimit - missingPoints, target: pointLimit, unit: .points),
-                         SpendMeter(label: "本年已兑", value: redeemed, target: mileLimit, unit: .miles, requiredForEligibility: false)],
+                         SpendMeter(label: "本年已用优惠额度", value: usedPoints, target: pointLimit, unit: .points, requiredForEligibility: false)],
                 remaining: hasBalance && missingPoints > 0 ? "距用满优惠额度还差 \(missingPoints.formatted()) 分" : nil,
-                estimate: detail, achievedLabel: milesLeft == 0 ? "本年已兑完" : "积分已足 · 待兑换")
+                estimate: detail, achievedLabel: unusedPoints == 0 ? "本年已兑完" : "积分已足 · 待兑换")
         }
     }
 
@@ -233,7 +256,12 @@ struct SpendCatalog {
         let couponCount = coupon.value("purchases")
         let pack = progress("ccb-pack", .amount("合格网购", fast))
         let wx = progress("ccb-wechat-base", .amount("合格微信消费", fast.filter { $0.channel == .wechat }))
+        let treasure = progress("ccb-alipay-treasure", .entered("开通后合格支付宝消费", id: "amount", unit: .money(.cny)))
         return [
+            goal(treasure, "支付宝宝藏特权", cards: bank, channels: [.alipay], reward: "每元 1 分、月上限 10,000 分；满 ¥20,000 可另领 20,000 分",
+                 rule: "先选建行开通。按当期宝藏页的认可金额填写；达高档后还须领标志。12 月资料为当期规则，次月核对开通资格。",
+                 status: .provisional, source: "https://www.sohu.com/a/1099577914_161795", enroll: true,
+                 meters: [amount("已开通合格消费", treasure.value(), 20000)], plan: "¥10,000 基础分封顶，¥20,000 查额外领奖"),
             goal(daily, "时光好礼 · 日日积与逢 6", cards: bank, channels: SpendChannel.seven,
                  reward: "日日积 100 分／天，逢 6 或周六再加 100 分",
                  rule: baseRules + "达标｜每天一笔满 ¥16 即可计一次。16 笔为本月记录目标。\n叠加｜6、16、26 日与周六重合时，额外积分只加一次。",
@@ -263,13 +291,13 @@ struct SpendCatalog {
                  plan: "至少 5 笔，最高档 ¥15,000", tiers: couponCount >= 5 ? monthTiers.filter { couponSpend >= $0.0 * 100 }.map(\.1) : []),
             goal(pack, "积分刷刷乐 · 5 倍积分包", cards: bank, channels: SpendChannel.seven,
                  reward: "最多 50,000 龙积分（额外奖励）",
-                 rule: "有效期｜订购成功的次月生效。逐月核对实际订购记录。\n达标｜按近期规则，每合格 ¥1 额外 5 分，约 ¥10,000 触顶。\n口径｜按当期指定支付路径和入账积分统计。",
-                 status: .check, source: "https://post.smzdm.com/p/awwd53gk/",
+                 rule: "有效期｜订购成功的次月生效。逐月核对实际订购记录。\n达标｜按近期规则，每合格 ¥1 额外 5 分，约 ¥10,000 触顶。\n口径｜七渠道合计封顶，排除跳云闪付。合格微信另满足财付通基础分规则，满 ¥10,000 时可合计 60,000 分。",
+                 status: .check, source: "https://post.smzdm.com/p/ad7zlo2d/",
                  enroll: true, meters: [amount("合格网购", pack.value(wholeYuan: true), 10000)], plan: "约 ¥10,000"),
             goal(wx, "微信消费 · 基础龙积分", cards: bank, channels: [.wechat],
                  reward: "近一期微信 1 倍基础龙积分，月封顶约 10,000 分",
                  rule: "口径｜合并估算每月合格微信计分交易。\n叠加｜可与符合条件的活动奖励同时累计。\n核对｜支付宝宝藏特权的开通资格和上限以个人活动页为准。",
-                 status: .provisional, source: "https://post.smzdm.com/p/az872r85/",
+                 status: renewal, source: "https://insurance3.ccb.com/cn/creditcard/apply/new_mobile-beta/index.html?Rcmd_InsID=IC1001499&cardId=20230511_1683785889",
                  meters: [amount("合格微信消费", wx.value(wholeYuan: true), 10000)], plan: "约 ¥10,000 微信")
         ]
     }
@@ -295,7 +323,7 @@ struct SpendCatalog {
         let abcUnlocked = spend >= 3_000_000 ? [abcTiers[0].1, abcTiers[2].1] : abcTiers.filter { spend >= $0.0 * 100 }.map(\.1)
         var goals = [
             goal(draw, "月月返现 · 积分加速", cards: bank, reward: "双倍积分券 + 最高抽奖档",
-                 rule: "报名｜在消费当月报名。\n档位｜合格净入账满 ¥5,000 领券。满 ¥10,000 或 ¥30,000 可抽对应一档。\n叠加｜最高档抽奖资格可与领券叠加，奖品以抽取结果为准。",
+                 rule: "报名｜在消费当月报名。\n档位｜合格净入账满 ¥5,000 可领双倍券，使用时另须一笔合格快捷支付满 ¥2,000。满 ¥10,000 或 ¥30,000 可抽对应一档。\n叠加｜最高档抽奖资格可与领券叠加，奖品以抽取结果为准。",
                  source: Self.abcDecember, enroll: true, meters: [amount("合格净消费", spend, 30000)],
                  plan: "¥30,000 达最高抽奖档", tiers: abcUnlocked),
             goal(online, "快捷支付 · 基础积分", cards: bank, channels: SpendChannel.seven, reward: "每合格 ¥1 计 1 分",
@@ -304,17 +332,47 @@ struct SpendCatalog {
                  enrollmentMonths: (1...12).map { SpendMonth(year: month.year, month: $0) },
                  estimate: "合格消费 \(funds(online.value())) · 基础积分约 \((online.value(wholeYuan: true) / 100).formatted()) 分")
         ]
-        if month <= SpendMonth(year: 2027, month: 1) {
+        // A qualifying UnionPay product is identifiable from card metadata. Keep
+        // excluded co-brands and unidentified currencies out of the automatic tally.
+        let excluded = ["航空", "国航", "东航", "南航", "海航", "厦航", "百联", "华润通", "单位", "准贷记"]
+        let eligible = bank.filter { card in
+            CardNetwork.match(card.network) == .unionpay && !excluded.contains(where: card.name.contains)
+        }
+        let january = SpendMonth(year: 2027, month: 1)
+        let hasWeChatInvite = ledger.enrolled.contains(ledger.enrollmentKey("abc-invite-wechat", .first)) && month <= january
+        let alipayStart = SpendMonth(year: 2026, month: 11)
+        let hasAlipayInvite = ledger.enrolled.contains(ledger.enrollmentKey("abc-invite-alipay", alipayStart)) && month == .first
+        let packEntries = transactions(eligible, SpendChannel.seven).filter {
+            !($0.channel == .wechat && hasWeChatInvite) && !($0.channel == .alipay && hasAlipayInvite)
+        }
+        let pack = progress("abc-pack", .amount("本月计入积分包的交易额", packEntries))
+        goals.append(goal(pack, "多渠道五倍积分月包", cards: eligible, channels: SpendChannel.seven,
+                          reward: "每元额外 5 分，每月最多 100,000 分",
+                          rule: "每期 ¥48.60，上月购买、本月生效。七渠道共用 ¥20,000 目标，主附卡合并。快捷基础分另计；其他赠分择优。已登记邀约的重叠渠道请按积分明细手填实际分配给本包的消费。跳云闪付、分期及特殊税费排除。四季度订单最晚覆盖 2027 年 1 月。",
+                          status: month <= january ? .limited : .provisional,
+                          source: "https://www.abchina.com/cn/CreditCard/Special0ffers/All/dqdwbjfyb20260917.htm", enroll: true,
+                          meters: [amount("本月合格消费", pack.value(wholeYuan: true), 20000)], plan: "七渠道合计 ¥20,000"))
+        if month <= january {
             let interval = DateInterval(start: SpendMonth.first.interval.start, end: firstDayOfMonth(2027, 2))
-            let eligible = bank.filter { $0.network != "visa" || !$0.name.contains("全球支付") }
-            let wx = transactions(eligible, [.wechat], interval: interval)
-            let invite = progress("abc-invite-wechat", .amount("活动期合格微信", wx), interval: interval)
+            let field = SpendProgressField.entered("报名后实际计入邀约的微信消费", id: "amount", unit: .money(.cny))
+            let invite = progress("abc-invite-wechat", field, interval: interval)
             goals.append(goal(invite, "邀约专享 · 微信 5 倍积分", cards: eligible, channels: [.wechat],
-                              reward: "活动期最高 50,000 加赠分",
-                              rule: "报名｜12 月受邀主卡须于月底前报名。\n期限｜从报名生效起至 2027/1/31，累计合格微信消费。\n口径｜同一活动窗口合计封顶，生效日及达标金额以银行统计为准。",
-                              status: .limited, source: "https://www.abchina.com/cn/PersonalServices/ABCPromotion/National/jfwb20261130.htm",
+                              reward: "活动期合计额外最多 50,000 分",
+                              rule: "受邀主卡在 12/31 前报名，报名成功至 2027/1/31 的合格微信消费共用一个上限。按掌银明细填写分配给本活动的金额，已计入其他多倍包的交易应排除。",
+                              status: .limited, source: "https://www.abchina.com/cn/CreditCard/Special0ffers/All/jfwb20261130.htm",
                               enroll: true, enrollmentMonths: [.first], carryover: true,
-                              meters: [amount("活动期合格微信", invite.value(wholeYuan: true), 10000)], plan: "约 ¥10,000 微信"))
+                              meters: [amount("活动期合格微信", invite.value(), 10000)], plan: "活动期合计 ¥10,000"))
+        }
+        if month == .first {
+            let interval = DateInterval(start: firstDayOfMonth(2026, 11, day: 23), end: firstDayOfMonth(2027, 1))
+            let field = SpendProgressField.entered("银行认定的邀约支付宝消费", id: "amount", unit: .money(.cny))
+            let invite = progress("abc-invite-alipay", field, interval: interval)
+            goals.append(goal(invite, "邀约专享 · 支付宝 3 倍积分", cards: eligible, channels: [.alipay],
+                              reward: "活动期合计额外最多 50,000 分",
+                              rule: "受邀主卡以短信和报名页为准。11/23–12/31 的本期消费合并，按银行明细填写实际计入本活动的金额，其他多倍包与本活动择优。",
+                              status: .limited, source: "https://www.abchina.com/cn/PersonalServices/ABCPromotion/National/yykhzfbxdb20261210.htm",
+                              enroll: true, enrollmentMonths: [alipayStart], carryover: true,
+                              meters: [amount("活动期合格支付宝", invite.value(wholeYuan: true), 16667)], plan: "约 ¥16,667"))
         }
         return goals
     }
@@ -355,7 +413,7 @@ struct SpendCatalog {
     }
 
     private func joyGoal(_ card: Card) -> SpendGoal {
-        let channels = SpendChannel.wallets.union([.jd, .meituan, .cardPresent, .unionPay, .applePay])
+        let channels = SpendChannel.seven.union([.cardPresent, .unionPay, .applePay])
         let eligible = transactions([card], channels)
         let progress = progress("citic-joy", .amount("本卡合格计分消费", eligible))
         guard let limit = SpendMoney.creditLimit(card.creditLimit), limit > 0 else {
@@ -439,12 +497,12 @@ struct SpendCatalog {
         let cgbEntries = transactions(cgb, Self.all)
         let tea = cgbEntries.filter { $0.scene == .gfCafe }
         let other = cgbEntries.filter { $0.scene != .gfCafe && SpendChannel.wallets.contains($0.channel) && $0.amount >= 2800 }
-        let cmb = cards("招商银行", containing: "全币种国际白金")
+        let cmb = cards("招商银行", containing: "全币种国际白金").filter { CardNetwork.match($0.network) == .visa }
         let overseas = transactions(cmb, [.cardPresent, .applePay]).filter { $0.scene == .overseas }
         let huazhu = cards("招商银行", containing: "华住会")
         let huazhuEntries = transactions(huazhu, Self.all)
-        let hotel = huazhuEntries.filter { $0.scene == .huazhu }
-        let huazhuOverseas = huazhuEntries.filter { $0.scene == .overseas || $0.scene == .overseasOnline }
+        let hotel = huazhuEntries.filter { $0.scene == .huazhu || $0.scene == .huazhuOverseas }
+        let huazhuOverseas = huazhuEntries.filter { $0.scene == .overseas || $0.scene == .overseasOnline || $0.scene == .huazhuOverseas }
         let liberty = cards("招商银行", containing: "自由人生")
         let abcJD = cards("农业银行", containing: "京东 PLUS")
         let pulse = cards("滙豐銀行", containing: "Pulse")
@@ -459,27 +517,36 @@ struct SpendCatalog {
         let huazhuProgress = progress("cmb-huazhu", .amount("全场景合计", huazhuEntries),
                                       .amount("其中华住官方渠道", hotel, id: "hotel"),
                                       .amount("其中境外消费", huazhuOverseas, id: "overseas"))
+        let hasTotal = huazhuProgress.value() >= 1_000_000
+        var hotelTiers: [String] = []
+        if hasTotal { hotelTiers.append("全场景 ¥10,000") }
+        if huazhuProgress.value("hotel") >= 50_000 { hotelTiers.append("华住 ¥500") }
+        if huazhuProgress.value("hotel") >= 100_000 { hotelTiers.append("华住 ¥1,000") }
+        if hasTotal && huazhuProgress.value("overseas") >= 500_000 { hotelTiers.append("境外 ¥5,000") }
+        let hotelEnrolled = ledger.enrolled.contains(ledger.enrollmentKey("cmb-huazhu", month))
         let libertyProgress = progress("cmb-liberty", .amount("合格支付宝 / 微信消费", transactions(liberty, SpendChannel.wallets)))
         let jdProgress = progress("abc-jd", .amount("合格 Apple Pay / 京东消费", transactions(abcJD, [.applePay, .jd])))
         let pulseProgress = progress("hsbc-pulse", .amount("半年合资格签账", pulseSpend, currency: .hkd), interval: half)
-        return [
+        var results = [
             goal(teaProgress, "臻萃白 · 茶咖返利", cards: cgb,
                  reward: "指定茶咖 10%，最高 ¥100／月",
                  rule: "达标｜按已记录的 2026 规则，指定茶咖消费约 ¥1,000 可达返利上限。\n领取｜另需微信或支付宝在非返利商户完成 10 笔各满 ¥28 的消费。\n核对｜录入前按当期银行名单区分指定茶咖和其他商户。",
+                 status: .check, source: "https://www.zsnews.cn/jrzh/index/view/cateid/1211/id/752212.html",
                  meters: [amount("指定茶咖", teaProgress.value(), 1000), count("非返利商户满 ¥28", Int(teaProgress.value("purchases")), 10)],
                  plan: "指定茶咖 ¥1,000 ＋ 10 笔各 ¥28（理论共 ¥1,280）"),
             goal(overseasProgress, "全币种 Visa 白金 · 境外线下返现", cards: cmb, channels: [.cardPresent, .applePay],
                  reward: "1% 返现，月上限等值 ¥1,000",
                  rule: "报名｜先在活动页报名。\n口径｜按合格境外线下交易的人民币等值入账金额填写。Apple Pay 的交易分类以账单为准。",
-                 source: "https://market.cmbchina.com/ccard/wap/qbbwap/index.html", enroll: true,
+                 source: "https://market.cmbchina.com/MPage/online/260630150808970/ctfo.html", enroll: true,
                  meters: [amount("境外线下入账等值", overseasProgress.value(), 100000)], plan: "等值 ¥100,000"),
             goal(huazhuProgress, "华住会联名 · 月消费礼", cards: huazhu,
                  reward: "近一期最高 20,000 华住会积分 + 金会员月卡",
                  rule: "报名｜每月在掌上生活报名。\n档位｜近一期全场景满 ¥10,000 得 5,000 分和金会员月卡。华住官方满 ¥500 和 ¥1,000 各得 5,000 分。\n叠加｜总额达 ¥10,000 且其中的合格境外消费满 ¥5,000，再得 5,000 分。\n核对｜名额和分档见当期活动页。",
-                 status: .provisional, source: "https://www.sohu.com/a/1080246494_121754840", enroll: true,
+                 status: .provisional, source: "https://post.smzdm.com/p/a3m47r8n/", enroll: true,
                  meters: [amount("全场景合计", huazhuProgress.value(), 10000), amount("华住官方渠道", huazhuProgress.value("hotel"), 1000),
                           amount("境外消费", huazhuProgress.value("overseas"), 5000)],
-                 plan: "总额 ¥10,000，含华住 ¥1,000 和境外 ¥5,000"),
+                 plan: "总额 ¥10,000，含华住 ¥1,000 和境外 ¥5,000", tiers: hotelEnrolled ? hotelTiers : [],
+                 estimate: hotelEnrolled ? "依已录金额预计 \((hotelTiers.count * 5000).formatted()) 华住会积分，以当月奖池为准" : "请先核对掌上生活当月报名记录"),
             goal(libertyProgress, "鸟白 · 常规积分 / 当期加赠", cards: liberty, channels: SpendChannel.wallets,
                  reward: "常规合格消费累计积分",
                  rule: "口径｜支付宝普通积分按银行规则逐笔取整。\n核对｜受邀多倍、微信活动及积分上限查掌上生活。",
@@ -490,10 +557,33 @@ struct SpendCatalog {
                  status: .check, source: "https://www.abchina.com/cn/CreditCard/ApplyCard/cardinfo/202201/t20220126_2106136.htm?cardId=2022012609291372025"),
             goal(pulseProgress, "Pulse · 内地澳门额外奖赏", cards: pulse, channels: pulseChannels,
                  reward: "2026 下半年额外 2% 奖赏钱，半年合资格上限 HK$80,000",
-                 rule: "报名｜先登记。在内地、澳门使用绑定该卡的合资格移动支付或银联二维码。\n口径｜将银行折算后的港元金额填入，按半年度活动窗口累计。\n核对｜2027 年按近期档位暂排，续期与上限看 Reward+。",
-                 source: "https://www.redhotoffers.hsbc.com.hk/sc/latest-offers/red-hot-overseas-spending-rewards/", enroll: true,
+                 rule: "渠道｜2026/7/1–12/31 内地人民币、澳门元合资格移动支付或银联二维码。同一持卡人主附卡共用额度。\n口径｜将银行折算后的港元金额填入，按半年度活动窗口累计。\n核对｜2027 年按近期档位暂排，续期与上限看 Reward+。",
+                 source: "https://www.hsbc.com.hk/content/dam/hsbc/hk/docs/credit-cards/unionpay-dual-currency/diamond-card-terms-and-conditions.pdf", enroll: month.year >= 2027,
                  enrollmentMonths: (0..<6).map { SpendMonth(year: month.year, month: SpendMonth(halfStart).month + $0) }, carryover: true,
                  meters: [amount("半年合资格签账", pulseProgress.value(), 80000, currency: .hkd)], plan: "半年共 HK$80,000")
         ]
+        let dining = progress("hsbc-dining",
+                              .entered("登记后本月合资格内地签账", id: "amount", unit: .money(.hkd)),
+                              .entered("其中合资格餐饮", id: "dining", unit: .money(.hkd)))
+        let enrollmentMonths = (0..<6).map { SpendMonth(year: month.year, month: SpendMonth(halfStart).month + $0) }
+        let diningAmount = min(dining.value(), dining.value("dining"))
+        results.append(goal(dining, "Pulse · 内地餐饮额外奖赏", cards: pulse, reward: "餐饮额外 3%，每月最多 HK$80 奖赏钱",
+                            rule: "先在 Reward+ 登记，填写登记后银行认可的港元等值金额。本月内地合资格签账满 HK$1,200 后，按其中合资格餐饮计算。内地澳门额外 2% 另计。本期截至 2026/12/31，2027 新期资格待核。",
+                            source: "https://www.redhotoffers.hsbc.com.hk/sc/latest-offers/red-hot-overseas-spending-rewards/",
+                            enroll: true, enrollmentMonths: enrollmentMonths,
+                            meters: [amount("本月内地签账", dining.value(), 1200, currency: .hkd),
+                                     SpendMeter(label: "其中餐饮", value: diningAmount, target: 266_667, unit: .currency(.hkd))],
+                            plan: "触发 HK$1,200，合格餐饮约 HK$2,666.67 封顶"))
+        if month.year == 2027 {
+            let year = DateInterval(start: firstDayOfMonth(2027, 1), end: firstDayOfMonth(2028, 1))
+            let choice = progress("hsbc-choice", .entered("已选类别合资格签账", id: "amount", unit: .money(.hkd)), interval: year)
+            results.append(goal(choice, "最红自主奖赏 · 年度类别额度", cards: pulse,
+                                reward: "五类可分配额外 5X，首 HK$100,000 合资格签账",
+                                rule: "2027/1/1–12/31 合资格卡共用年度额度。一般登记于 10/31 截止，成功后三个工作天内生效。按 Reward+ 已选类别、分配倍数及合资格签账更新；填入年度已用额度。",
+                                status: .confirmed, source: "https://www.hsbc.com.hk/zh-cn/help/faq/credit-cards/rewards/", enroll: true,
+                                enrollmentMonths: [SpendMonth(year: 2027, month: 1)], carryover: true,
+                                meters: [amount("本年已用额度", choice.value(), 100000, currency: .hkd)], plan: "本年共 HK$100,000"))
+        }
+        return results
     }
 }

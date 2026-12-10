@@ -30,9 +30,9 @@ enum MileageExamples {
                 MileageBonusTier(through: 5_000, pointsPerYuan: 3),
                 MileageBonusTier(through: 10_000, pointsPerYuan: 5),
                 MileageBonusTier(pointsPerYuan: 7)
-            ], bonusMonthlyLimit: cap),
+            ], bonusMonthlyLimit: cap, birthdayExtraPointsPerYuan: 7),
             redemption: MileageRedemption(pointsPerMile: 50, annualMileLimit: 50_000, step: 500),
-            notes: "示例按悦卡金卡免年费已达标、Safari 实付 480 元、月日均资产大于 20 万测算。12 个月均用非生日月的 4、6、8 倍分档，奖励积分月封顶取固定额度的 8 倍与 20 万分较小者。按 Safari 的厦航档每 25,000 分兑换 500 里程估算，年度兑换上限为客户合计。资产机会成本另行考虑。",
+            notes: "示例按悦卡金卡免年费已达标、Safari 实付 480 元、月日均资产大于 20 万测算。11 个普通月按 4、6、8 倍分档，生日月按 8 倍，奖励积分月封顶取固定额度的 8 倍与 20 万分较小者。按 Safari 的厦航档每 25,000 分兑换 500 里程估算，年度兑换上限为客户合计。资产机会成本另行考虑。",
             sources: [
                 source("悦卡积分和固定额度上限", "https://creditcard.ecitic.com/h5/info/220510/index.html?cardCenter=99-01-01-32"),
                 source("厦航白鹭积分合作伙伴兑换表", "https://ffp.xiamenair.com/zh-CN/upload/files/2026/d870c752d4c08202.pdf#page=12"),
@@ -93,7 +93,8 @@ enum MileageExamples {
         return MileagePlan(title: "平安精英白金 · 次年年费", earningCardID: elite?.id, bank: "平安银行",
             annualFee: MileageAnnualFee(method: .spend, cash: 600, spend: 120_000),
             redemption: MileageRedemption(pointsPerMile: 0, enabled: false, platform: "壹钱包"),
-            perks: [.init(kind: .transfer, uses: 0, monthlySpendMinimum: 3_000, usageLimit: 6, copay: 66),
+            perks: [.init(kind: .transfer, uses: 0, monthlySpendMinimum: 3_000, usageLimit: 6, copay: 66,
+                          alternativeMonthlyPurchases: .init(count: 5, minimum: 388)),
                     .init(kind: .delayInsurance)],
             notes: "合格消费按每元 1 分万里通积分测算。打开里程估值后，按壹钱包所选航司填写兑换比例及当期加赠。接送机按月累计 3,000 元达标路径估算，也可按当期规则通过 5 笔各满 388 元达标。按实际预计使用次数和估值填写。航延保障按保单条件，年度保障估值由你填写。",
             sources: [source("平安精英白金权益与年费", "https://b.pingan.com.cn/creditcard/huodong/jhadjybj/index.shtml"),
@@ -105,8 +106,10 @@ enum MileageExamples {
         return MileagePlan(title: "招行华住会 · 指定消费积分", earningCardID: hotelCard?.id, bank: "招商银行",
             annualFee: MileageAnnualFee(method: .purchases, cash: 300, purchaseTarget: 6, expectedPurchases: 6),
             earning: .init(basePointsPerYuan: 0), redemption: .init(enabled: false),
-            notes: "示例按总消费满 10,000 元且其中华住官方消费满 500 或 1,000 元的指定消费档。初始模拟 1 期、指定消费 500 元，按当期报名条件调整。若当期全场景达标另赠积分，可在「总消费达标即送」加上。年费按持卡年度预计完成 6 笔。",
+            notes: "2026 年第四季度每月报名。按公开分档估算，全场景满 10,000 元得 5,000 分，华住指定消费另按最高档得分，境外加赠需同时达到总额和境外门槛。初始按 1 期，名额和商户以掌上生活当期页为准。",
             hotelSettings: MileageHotelReward(enabled: true, name: "华住会积分", monthlyTotal: 10_000,
-                monthlyDesignated: 500, tiers: [.init(spend: 500, points: 5_000), .init(spend: 1_000, points: 10_000)]))
+                monthlyDesignated: 500, baseMonthlyPoints: 5_000,
+                tiers: [.init(spend: 500, points: 5_000), .init(spend: 1_000, points: 10_000)],
+                independentDesignatedReward: true, overseasSettings: .init(minimum: 5_000, points: 5_000)))
     }
 }

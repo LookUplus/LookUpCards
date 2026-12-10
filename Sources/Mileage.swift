@@ -24,12 +24,19 @@ struct MileageAnnualFee: Codable, Equatable {
     var purchaseTarget = 0
     var expectedPurchases = 0
 
+    var qualifyingMonthCount: Int?
+    var qualifyingMonths: Int {
+        get { qualifyingMonthCount ?? 12 }
+        set { qualifyingMonthCount = newValue }
+    }
+    var annualizedSpendThreshold: Double { spend * 12 / Double(qualifyingMonths) }
+
     func charge(spend annualSpend: Double, points earned: Double) -> (cash: Double, points: Double) {
         switch method {
         case .fixed:
             (cash, 0)
         case .spend:
-            (annualSpend >= spend ? 0 : cash, 0)
+            (annualSpend >= annualizedSpendThreshold ? 0 : cash, 0)
         case .points:
             earned + 0.000_000_1 >= points ? (copay, points) : (cash, 0)
         case .purchases:
@@ -40,8 +47,8 @@ struct MileageAnnualFee: Codable, Equatable {
     var problem: String? {
         guard MileageInput.amount.contains(cash) else { return "请填写有效的年费金额。" }
         switch method {
-        case .spend where !MileageInput.amount.contains(spend) || spend <= 0:
-            return "请填写大于零的免年费消费金额。"
+        case .spend where !MileageInput.amount.contains(spend) || spend <= 0 || !(1...12).contains(qualifyingMonths):
+            return "请填写大于零的免年费消费金额，统计期为 1 至 12 个月。"
         case .points where !MileageInput.points.contains(points) || points <= 0 || !MileageInput.amount.contains(copay) || copay > cash:
             return "请填写抵扣所需积分，兑换时补付的金额不能超过原年费。"
         case .purchases where purchaseTarget <= 0 || expectedPurchases < 0:
@@ -82,6 +89,21 @@ struct MileageEarning: Codable, Equatable {
     var bonusTiers: [MileageBonusTier] = []
     var bonusMonthlyLimit: Double = 0
 
+    // Optional so older plans keep twelve ordinary months.
+    var birthdayExtraPointsPerYuan: Double?
+
+    var birthdayRate: Double {
+        get { birthdayExtraPointsPerYuan ?? 0 }
+        set { birthdayExtraPointsPerYuan = newValue > 0 ? newValue : nil }
+    }
+
+    func annualBonus(monthlySpend: Double) -> Double {
+        let ordinary = monthlyBonus(for: monthlySpend)
+        guard birthdayRate > 0 else { return 12 * ordinary }
+        let birthday = monthlySpend * birthdayRate
+        return 11 * ordinary + (bonusMonthlyLimit > 0 ? min(birthday, bonusMonthlyLimit) : birthday)
+    }
+
     func monthlyBonus(for spend: Double) -> Double {
         var points: Double = 0
         var lower: Double = 0
@@ -97,6 +119,7 @@ struct MileageEarning: Codable, Equatable {
     var monthlyBoundaries: [Double] {
         var boundaries = bonusTiers.map(\.through).filter { $0 > 0 }
         if bonusMonthlyLimit > 0 {
+            if birthdayRate > 0 { boundaries.append(bonusMonthlyLimit / birthdayRate) }
             var lower: Double = 0
             var points: Double = 0
             for tier in bonusTiers {
@@ -114,7 +137,7 @@ struct MileageEarning: Codable, Equatable {
     }
 
     var problem: String? {
-        guard MileageInput.rate.contains(basePointsPerYuan), MileageInput.points.contains(bonusMonthlyLimit),
+        guard MileageInput.rate.contains(basePointsPerYuan), MileageInput.rate.contains(birthdayRate), MileageInput.points.contains(bonusMonthlyLimit),
               bonusTiers.allSatisfy({ MileageInput.amount.contains($0.through) && MileageInput.rate.contains($0.pointsPerYuan) })
         else { return "请核对基础发分、奖励倍数和月度奖励上限。" }
         let finiteEnds = bonusTiers.map(\.through).filter { $0 > 0 }
@@ -183,6 +206,12 @@ struct MileageHotelTier: Identifiable, Codable, Equatable {
     var points: Double = 0
 }
 
+struct MileageOverseasReward: Codable, Equatable {
+    var minimum: Double = 0
+    var expectedSpend: Double = 0
+    var points: Double = 0
+}
+
 struct MileageHotelReward: Codable, Equatable {
     var enabled = false
     var name = "酒店积分"
@@ -193,22 +222,49 @@ struct MileageHotelReward: Codable, Equatable {
     var baseMonthlyPoints: Double = 0
     var tiers: [MileageHotelTier] = []
 
+    var independentDesignatedReward: Bool?
+    var overseasSettings: MileageOverseasReward?
+
+    var designatedEarnsIndependently: Bool {
+        get { independentDesignatedReward ?? false }
+        set { independentDesignatedReward = newValue }
+    }
+
+    var overseas: MileageOverseasReward {
+        get { overseasSettings ?? MileageOverseasReward() }
+        set { overseasSettings = newValue }
+    }
+
     func points(at annualSpend: Double) -> Double {
+        guard enabled else { return 0 }
         let monthly = annualSpend / 12
-        guard enabled, monthly >= monthlyTotal else { return 0 }
+        let qualifiesTotal = monthly >= monthlyTotal
         let designated = min(monthlyDesignated, monthly)
-        let tierPoints = tiers.filter { designated >= $0.spend }.max(by: { $0.spend < $1.spend })?.points ?? 0
-        return (baseMonthlyPoints + tierPoints) * Double(activeMonths)
+        var points = qualifiesTotal ? baseMonthlyPoints : 0
+        if qualifiesTotal || designatedEarnsIndependently {
+            points += tiers.filter { designated >= $0.spend }.max(by: { $0.spend < $1.spend })?.points ?? 0
+        }
+        if qualifiesTotal, overseas.minimum > 0, min(monthly, overseas.expectedSpend) >= overseas.minimum {
+            points += overseas.points
+        }
+        return points * Double(activeMonths)
     }
 
     var boundaries: [Double] {
-        enabled ? [monthlyTotal * 12] + tiers.filter { $0.spend <= monthlyDesignated }.map { max(monthlyTotal, $0.spend) * 12 } : []
+        guard enabled else { return [] }
+        let tierMinimum = designatedEarnsIndependently ? 0 : monthlyTotal
+        var monthly = [monthlyTotal] + tiers.filter { $0.spend <= monthlyDesignated }.map { max(tierMinimum, $0.spend) }
+        if overseas.minimum > 0, overseas.expectedSpend >= overseas.minimum {
+            monthly.append(max(monthlyTotal, overseas.minimum))
+        }
+        return monthly.map { $0 * 12 }
     }
 
     var problem: String? {
         guard enabled else { return nil }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              [monthlyTotal, monthlyDesignated, valuePerThousand].allSatisfy(MileageInput.amount.contains),
+              [monthlyTotal, monthlyDesignated, valuePerThousand, overseas.minimum, overseas.expectedSpend].allSatisfy(MileageInput.amount.contains),
+              MileageInput.points.contains(overseas.points),
               (1...12).contains(activeMonths), MileageInput.points.contains(baseMonthlyPoints),
               tiers.allSatisfy({ $0.spend > 0 && MileageInput.amount.contains($0.spend) && MileageInput.points.contains($0.points) }),
               Set(tiers.map(\.spend)).count == tiers.count
@@ -318,6 +374,17 @@ enum MileagePerkKind: String, CaseIterable, Codable, Identifiable {
     }
 }
 
+struct MileageMonthlyPurchases: Codable, Equatable {
+    var count = 0
+    var minimum: Double = 0
+    var expectedCount = 0
+
+    var isValid: Bool {
+        (0...10_000).contains(count) && (0...10_000).contains(expectedCount)
+            && MileageInput.amount.contains(minimum) && (count == 0 || minimum > 0)
+    }
+}
+
 struct MileagePerk: Identifiable, Codable, Equatable {
     var id = UUID()
     var kind: MileagePerkKind
@@ -329,8 +396,27 @@ struct MileagePerk: Identifiable, Codable, Equatable {
     var usageLimit: Int?
     var copay: Double?
 
-    var title: String { kind == .custom && !name.isEmpty ? name : kind.rawValue }
-    var spendThreshold: Double { max(qualifyingSpend, (monthlySpendMinimum ?? 0) * 12) }
+    var includedInEstimate: Bool?
+    var alternativeMonthlyPurchases: MileageMonthlyPurchases?
+    var monthlyPurchases: MileageMonthlyPurchases {
+        get { alternativeMonthlyPurchases ?? MileageMonthlyPurchases() }
+        set { alternativeMonthlyPurchases = newValue }
+    }
+    var isIncluded: Bool {
+        get { includedInEstimate ?? true }
+        set { includedInEstimate = newValue }
+    }
+
+    var title: String { name.isEmpty ? kind.rawValue : name }
+    var spendThreshold: Double {
+        let purchases = monthlyPurchases
+        var monthly = monthlySpendMinimum ?? 0
+        if purchases.count > 0 {
+            let purchaseSpend = purchases.expectedCount >= purchases.count ? Double(purchases.count) * purchases.minimum : .infinity
+            monthly = monthly > 0 ? min(monthly, purchaseSpend) : purchaseSpend
+        }
+        return max(qualifyingSpend, monthly * 12)
+    }
     private var countedUses: Double {
         guard let usageLimit, usageLimit > 0 else { return Double(uses) }
         return Double(min(uses, usageLimit))
@@ -382,7 +468,7 @@ struct MileagePlan: Identifiable, Codable, Equatable {
         if let problem = earning.problem ?? package.problem ?? redemption.problem ?? hotel.problem { return problem }
         if perks.contains(where: { !(0...10_000).contains($0.uses) || !MileageInput.amount.contains($0.valuePerUse)
             || !MileageInput.amount.contains($0.qualifyingSpend) || !MileageInput.amount.contains($0.monthlySpendMinimum ?? 0)
-            || !MileageInput.amount.contains($0.copay ?? 0) || !(0...10_000).contains($0.usageLimit ?? 0) }) {
+            || !MileageInput.amount.contains($0.copay ?? 0) || !(0...10_000).contains($0.usageLimit ?? 0) || !$0.monthlyPurchases.isValid }) {
             return "请核对权益次数、估值、自付金额和达标门槛。"
         }
         return nil
@@ -391,7 +477,7 @@ struct MileagePlan: Identifiable, Codable, Equatable {
     func points(at spend: Double) -> Double {
         let primarySpend = max(0, spend - companion.allocatedBudget)
         let monthlySpend = primarySpend / 12
-        return primarySpend * earning.basePointsPerYuan + 12 * earning.monthlyBonus(for: monthlySpend)
+        return primarySpend * earning.basePointsPerYuan + earning.annualBonus(monthlySpend: monthlySpend)
             + package.annualPoints(monthlySpend: monthlySpend)
     }
 
@@ -409,7 +495,7 @@ struct MileagePlan: Identifiable, Codable, Equatable {
         let miles = redemption.usableMiles(rawMiles)
         let bonus = redemption.promotion.bonus(on: miles)
         let hotelPoints = hotel.points(at: primarySpend)
-        let unlocked = perks.filter { primarySpend >= $0.spendThreshold }
+        let unlocked = perks.filter { $0.isIncluded && primarySpend >= $0.spendThreshold }
         return MileageEstimate(spend: spend, primarySpend: primarySpend, companionSpend: allocated, points: earned, feePoints: fee.points + secondCharge.points, rawMiles: rawMiles, baseMiles: miles,
                                bonusMiles: bonus, mileageValue: (miles + bonus) * valuePerTenThousand / 10_000,
                                hotelPoints: hotelPoints, hotelValue: hotelPoints * hotel.valuePerThousand / 1_000,
@@ -424,11 +510,11 @@ struct MileagePlan: Identifiable, Codable, Equatable {
         earningEnds.append(allocation)
         if let cap = package.capMonthlySpend { earningEnds.append(allocation + cap * 12) }
         let earningSpans = Set(earningEnds.filter { $0 > 0 && $0 < maximum } + [0, maximum]).sorted()
-        var amounts = earningSpans + (perks.map(\.spendThreshold) + hotel.boundaries).map { allocation + $0 }
-        if annualFee.method == .spend { amounts.append(allocation + annualFee.spend) }
+        var amounts = earningSpans + (perks.filter(\.isIncluded).map(\.spendThreshold) + hotel.boundaries).map { allocation + $0 }
+        if annualFee.method == .spend { amounts.append(allocation + annualFee.annualizedSpendThreshold) }
         if second.enabled && second.fee.method == .spend &&
-            (second.sharesQualifyingSpend || allocation >= second.fee.spend) {
-            amounts.append(second.fee.spend)
+            (second.sharesQualifyingSpend || allocation >= second.fee.annualizedSpendThreshold) {
+            amounts.append(second.fee.annualizedSpendThreshold)
         }
         // Each fee may consume points before redemption. Include the original thresholds
         // and their offsets for every possible combination of qualifying fee waivers.

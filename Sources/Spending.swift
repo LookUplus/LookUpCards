@@ -106,6 +106,7 @@ enum SpendChannel: String, CaseIterable, Codable, Identifiable, Sendable {
 enum SpendScene: String, CaseIterable, Codable, Identifiable {
     case ordinary = "普通消费", jd = "京东 App", tmall = "天猫 App", douyin = "抖音 App"
     case freshippo = "盒马 App / 门店", gfCafe = "广发指定茶咖", huazhu = "华住官方渠道"
+    case huazhuOverseas = "境外华住官方渠道"
     case overseas = "境外线下", overseasOnline = "境外线上", pulseChinaMacau = "内地 / 澳门合格签账"
     var id: Self { self }
     static let safariShopping: Set<Self> = [.jd, .tmall, .douyin, .freshippo]
