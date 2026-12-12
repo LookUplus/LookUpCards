@@ -173,6 +173,7 @@ enum ReminderFilter: String, CaseIterable {
     case week = "近 7 天"
     case repeating = "循环"
     case renewal = "续期待核"
+    case missing = "原提醒缺失"
 }
 
 enum CardFilter: String, CaseIterable {
@@ -378,6 +379,7 @@ struct Dashboard: View {
                 navigate(.spending)
             } else if let found = benefits.first(where: { $0.id == id }) {
                 navigate(found.isCompleted ? .history : .benefits)
+                if !found.isCompleted && found.sourceUnavailable == true { reminderFilter = .missing }
                 selectedBenefit = id
             } else {
                 library.error = "本机没有这条权益记录。"
@@ -772,11 +774,12 @@ struct Dashboard: View {
     }
 
     private func benefitPage(completed: Bool) -> some View {
+        let showingMissing = !completed && reminderFilter == .missing
         let all = completed ? benefits.filter(\.isCompleted).sorted {
             ($0.source?.completionDate ?? $0.schedule.date ?? .distantPast) > ($1.source?.completionDate ?? $1.schedule.date ?? .distantPast)
-        } : upcoming
+        } : (showingMissing ? agenda.missingSources : upcoming)
         let filtered: [Benefit]
-        if completed || reminderFilter == .all { filtered = all }
+        if completed || showingMissing || reminderFilter == .all { filtered = all }
         else if reminderFilter == .week { filtered = comingWeek }
         else if reminderFilter == .renewal { filtered = all.filter { $0.renewal?.status == .provisional } }
         else {
@@ -785,11 +788,17 @@ struct Dashboard: View {
         }
         let shown = category.map { kind in filtered.filter { $0.category == kind } } ?? filtered
         return VStack(alignment: .leading, spacing: 17) {
-            header(completed ? "已完成" : "权益与提醒", detail: "\(shown.count) 条\(completed ? "记录" : "待办")")
+            header(completed ? "已完成" : "权益与提醒", detail: "\(shown.count) 条\(completed || showingMissing ? "记录" : "待办")")
             HStack {
                 if !completed {
-                    GlassSegments("时间", selection: $reminderFilter,
-                                  options: ReminderFilter.allCases.map { ($0, $0.rawValue) })
+                    let filters = ReminderFilter.allCases.filter { $0 != .missing || showingMissing || !agenda.missingSources.isEmpty }
+                    ViewThatFits(in: .horizontal) {
+                        GlassSegments("提醒筛选", selection: $reminderFilter,
+                                      options: filters.map { ($0, $0.rawValue) })
+                        Picker("提醒筛选", selection: $reminderFilter) {
+                            ForEach(filters, id: \.self) { Text($0.rawValue).tag($0) }
+                        }.labelsHidden().pickerStyle(.menu).fixedSize()
+                    }
                 }
                 Spacer(minLength: 8)
                 Picker("权益类型", selection: $category) {
@@ -807,7 +816,7 @@ struct Dashboard: View {
                     }
                 }
             } else {
-                rows(shown, empty: completed ? "暂无已完成事项" : "暂无待办提醒")
+                rows(shown, empty: completed ? "暂无已完成事项" : (showingMissing ? "暂无缺失的原提醒" : "暂无待办提醒"))
             }
         }
     }
@@ -816,6 +825,7 @@ struct Dashboard: View {
         let results = library.searchIndex.results(for: search)
         let found = results.cards
         let hits = results.benefits.sorted {
+            if ($0.sourceUnavailable == true) != ($1.sourceUnavailable == true) { return $0.sourceUnavailable != true }
             if $0.isCompleted != $1.isCompleted { return !$0.isCompleted }
             return dueFirst($0, $1)
         }
@@ -858,6 +868,9 @@ struct Dashboard: View {
                             Spacer(minLength: 6)
                             if benefit.isCompleted {
                                 Image(systemName: "checkmark.circle.fill").foregroundStyle(Art.jade)
+                            } else if benefit.sourceUnavailable == true {
+                                Label("原提醒缺失", systemImage: "link.badge.plus")
+                                    .font(.caption).foregroundStyle(Art.muted).fixedSize()
                             } else {
                                 if benefit.renewal?.status == .provisional {
                                     Image(systemName: "calendar.badge.clock").foregroundStyle(Art.warmInk)
@@ -877,7 +890,7 @@ struct Dashboard: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel([benefit.title, BankBrand.displayName(for: benefit.bank),
                                          benefit.category.rawValue,
-                                         benefit.isCompleted ? "已完成" : benefit.schedule.dateLabel,
+                                         benefit.isCompleted ? "已完成" : (benefit.sourceUnavailable == true ? "原提醒缺失" : benefit.schedule.dateLabel),
                                          repetition.repeatRules.isEmpty ? "" : repetition.repeatLabel]
                         .filter { !$0.isEmpty }.joined(separator: "，"))
                     .contextMenu {

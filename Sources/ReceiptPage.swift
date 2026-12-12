@@ -17,7 +17,8 @@ struct ReceiptPage {
         let card = values["card"] ?? selectedCard?.uuidString ?? ""
         let channel = values["channel"] ?? receipt?.channel.rawValue ?? SpendChannel.unknown.rawValue
         let currency = values["currency"] ?? receipt?.currency.rawValue ?? "cny"
-        let date = values["date"] ?? PaymentReceipt.dateValue(receipt?.date ?? .now)
+        let suggestedDate = receipt == nil ? Date.now : receipt?.date
+        let date = values["date"] ?? suggestedDate.map(PaymentReceipt.dateValue) ?? ""
         let merchant = values["merchant"] ?? receipt?.merchant ?? ""
         let recipient = values["recipient"] ?? ""
         let scene = values["scene"] ?? SpendScene.ordinary.rawValue
@@ -34,7 +35,8 @@ struct ReceiptPage {
             feedback = "<p class=notice data-tone=attention>\(escape(issue))</p>"
         } else if let receipt {
             let missing = [amount.isEmpty ? "金额" : nil, card.isEmpty ? "信用卡" : nil,
-                           channel == SpendChannel.unknown.rawValue ? "支付渠道" : nil].compactMap { $0 }
+                           channel == SpendChannel.unknown.rawValue ? "支付渠道" : nil,
+                           date.isEmpty ? "支付日期" : nil].compactMap { $0 }
             if !receipt.confirmed {
                 feedback = "<p class=notice data-tone=attention>请核对这笔交易的付款状态后再保存。</p>"
             } else if !missing.isEmpty {

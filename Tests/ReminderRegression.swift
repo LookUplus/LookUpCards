@@ -39,6 +39,34 @@ func checkReminderRegression() throws {
     precondition(next.benefits.first { $0.reminderID == past.id }?.isCompleted == true)
     precondition(next.benefits.first { $0.reminderID == active.id }?.sourceUnavailable == true)
     precondition(next.benefits.first { $0.reminderID == following.id }?.isCompleted == false)
+    let nextAgenda = ReminderAgenda(next.visibleBenefits)
+    precondition(nextAgenda.upcoming.map(\.reminderID) == [following.id])
+    precondition(nextAgenda.missingSources.map(\.reminderID) == [active.id])
+
+    // A missing Apple reminder can be inspected and restored without losing its
+    // local rule, and a local-only benefit stays actionable without a source.
+    let card = Card(name: "测试卡", bank: "测试银行")
+    let localOnly = Benefit(title: "本机事项")
+    local.cards = [card]
+    local.benefits[0].cardID = card.id
+    local.benefits[0].spendingRule = BenefitSpendingRule(amount: 120_000)
+    local.benefits.append(localOnly)
+    let missing = local.reconciling([])
+    let missingAgenda = ReminderAgenda(missing.visibleBenefits)
+    precondition(missingAgenda.upcoming.map(\.id) == [localOnly.id])
+    precondition(missingAgenda.missingSources.map(\.id) == [link])
+    precondition(LibrarySearch(library: missing, agenda: missingAgenda)
+        .results(for: "本地补充说明").benefits.map(\.id) == [link])
+    precondition(SpendCatalog(library: missing, month: SpendMonth(year: 2027, month: 1))
+        .goals.contains { $0.benefitID == link })
+    let restored = missing.reconciling([original])
+    let restoredAgenda = ReminderAgenda(restored.visibleBenefits)
+    precondition(restoredAgenda.missingSources.isEmpty)
+    precondition(Set(restoredAgenda.upcoming.map(\.id)) == [link, localOnly.id])
+    precondition(restored.benefits.first { $0.id == link }?.spendingRule == local.benefits[0].spendingRule)
+    let completedMissing = synced.reconciling([])
+    precondition(completedMissing.visibleBenefits.first?.isCompleted == true)
+    precondition(ReminderAgenda(completedMissing.visibleBenefits).missingSources.isEmpty)
     do {
         try following.verifyOccurrence(matches: active)
         preconditionFailure("A stale notes edit must not write to the following period.")

@@ -2,6 +2,7 @@ import Foundation
 
 @MainActor
 func checkSpendRegression() throws {
+    try checkWeeklyCutoff()
     let december = SpendMonth(year: 2026, month: 12)
     let january = SpendMonth(year: 2027, month: 1)
     let historical = SpendMonth(year: 2026, month: 11)
@@ -105,4 +106,60 @@ func checkSpendRegression() throws {
     precondition(goal(mileageID, in: december).meters[0].value == 100_000)
     precondition(goal(mileageID, in: december).meters[1].value == 98_000)
     precondition(goal(mileageID, in: january).meters[1].value == 0)
+}
+
+@MainActor
+private func checkWeeklyCutoff() throws {
+    let december = SpendMonth(year: 2026, month: 12)
+    let january = SpendMonth(year: 2027, month: 1)
+    let card = Card(name: "示例卡", bank: "建设银行")
+    var ledger = SpendLedger()
+    func weekly(_ period: SpendMonth) -> SpendGoalProgress {
+        SpendCatalog(library: Library(cards: [card], spending: ledger), month: period)
+            .goals.first { $0.id == "ccb-weekly" }!.progress
+    }
+    func add(_ date: Date, _ cents: Int64) {
+        ledger.entries.append(SpendEntry(cardID: card.id, amount: cents, currency: .cny,
+                                        date: date, channel: .wechat))
+    }
+    let key = weekly(december).key
+    let cutoff = december.date(day: 16)  // Wednesday, in the second activity week.
+    let zero = SpendCheckpoint(through: cutoff, values: ["weeks": 0])
+    ledger.setCheckpoint(zero, for: key)
+    add(december.date(day: 15), 10_000)
+    add(december.date(day: 14), 9_000)
+    precondition(weekly(december).value("weeks") == 0)
+    add(december.date(day: 17, hour: 18), 1_000)
+    precondition(weekly(december).value("weeks") == 1)
+    let field = weekly(december).fields[0]
+    precondition(!field.weekQualified(through: cutoff))
+    precondition(field.weekQualified(through: december.date(day: 17)))
+
+    let previousOnly = SpendCheckpoint(through: cutoff, values: ["weeks": 1], includesCutoffWeek: false)
+    ledger.setCheckpoint(previousOnly, for: key)
+    precondition(weekly(december).value("weeks") == 2)
+    let includesCurrent = SpendCheckpoint(through: cutoff, values: ["weeks": 1], includesCutoffWeek: true)
+    ledger.setCheckpoint(includesCurrent, for: key)
+    precondition(weekly(december).value("weeks") == 1)
+
+    let oldData = try JSONSerialization.data(withJSONObject: [
+        "through": cutoff.timeIntervalSinceReferenceDate, "values": ["weeks": 1]
+    ])
+    let legacy = try JSONDecoder().decode(SpendCheckpoint.self, from: oldData)
+    precondition(legacy.includesCutoffWeek == nil)
+    ledger.setCheckpoint(legacy, for: key)
+    precondition(weekly(december).value("weeks") == 1)
+    let encoded = try JSONEncoder().encode(previousOnly)
+    let decoded = try JSONDecoder().decode(SpendCheckpoint.self, from: encoded)
+    precondition(decoded == previousOnly)
+
+    add(december.date(day: 31), 8_000)
+    add(january.date(day: 1), 8_000)
+    add(january.date(day: 3), 4_000)
+    let finalWeek = SpendCheckpoint(through: december.date(day: 31), values: ["weeks": 2], includesCutoffWeek: false)
+    ledger.setCheckpoint(finalWeek, for: key)
+    precondition(weekly(december).value("weeks") == 3)
+    precondition(weekly(january).value("weeks") == 0)
+    ledger.setCheckpoint(nil, for: key)
+    precondition(weekly(december).value("weeks") == 2)
 }

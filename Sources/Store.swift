@@ -468,7 +468,7 @@ final class CardLibrary: ObservableObject {
         defer { busy = false }
         var done = 0
         var issues = 0
-        for benefit in data.benefits where !benefit.isCompleted && !benefit.isCondensed {
+        for benefit in data.benefits where !benefit.isCompleted && !benefit.isCondensed && benefit.sourceUnavailable != true {
             guard let source = benefit.source, !source.notes.isEmpty else { continue }
             do {
                 try await simplifyItem(benefit, original: source)

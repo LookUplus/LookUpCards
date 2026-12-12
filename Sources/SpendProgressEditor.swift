@@ -4,6 +4,7 @@ struct SpendProgressEditor: View {
     @Environment(\.dismiss) private var dismiss
     @FocusState private var focusedField: String?
     @State private var through: Date
+    @State private var includesWeek: Bool?
     @State private var input: [String: String]
     @State private var error: String?
 
@@ -17,6 +18,7 @@ struct SpendProgressEditor: View {
         self.preview = preview
         self.save = save
         let saved = goal.progress.checkpoint
+        _includesWeek = State(initialValue: saved.map(\.countsCutoffWeek))
         _through = State(initialValue: saved?.through ?? goal.progress.suggestedDate)
         _input = State(initialValue: Dictionary(uniqueKeysWithValues: goal.progress.fields.compactMap { field in
             saved?.values[field.id].map { (field.id, field.unit.editable($0)) }
@@ -33,6 +35,21 @@ struct SpendProgressEditor: View {
         })
     }
 
+    private var weeklyField: SpendProgressField? {
+        goal.progress.fields.first { if case .weeks = $0.unit { return true }; return false }
+    }
+
+    private var previousWeeks: Int64 {
+        let days = SpendMonth.calendar.dateComponents([.day], from: goal.progress.interval.start, to: through).day ?? 0
+        return Int64(max(0, days) / 7)
+    }
+
+    private var countsWeek: Bool {
+        guard let weeks = values["weeks"], weeks > 0 else { return false }
+        if weeks > previousWeeks { return true }
+        return includesWeek ?? (weeklyField?.weekQualified(through: through) == true)
+    }
+
     private var problem: String? {
         if let field = typed.first(where: { values[$0.id] == nil }) {
             if case .money = field.unit { return "请核对「\(field.label)」的金额算式。" }
@@ -42,6 +59,9 @@ struct SpendProgressEditor: View {
             field.maximumCount.map { (values[field.id] ?? 0) > $0 } ?? false
         }), let maximum = field.maximumCount {
             return "\(field.label)最多可填 \(field.unit.display(maximum))。"
+        }
+        if let weeks = values["weeks"], weeklyField != nil, weeks > previousWeeks + 1 {
+            return "截至所选日期，本期最多经过 \(previousWeeks + 1) 个活动周。"
         }
         if let purchases = values["purchases"], let bonus = values["bonusDays"], bonus > purchases {
             return "逢 6 或周六的达标日也要计入合格笔数。"
@@ -57,7 +77,8 @@ struct SpendProgressEditor: View {
 
     private var checkpoint: SpendCheckpoint? {
         guard !values.isEmpty, problem == nil else { return nil }
-        return SpendCheckpoint(through: SpendMonth.calendar.startOfDay(for: through), values: values)
+        return SpendCheckpoint(through: SpendMonth.calendar.startOfDay(for: through), values: values,
+                               includesCutoffWeek: weeklyField == nil ? nil : countsWeek)
     }
 
     var body: some View {
@@ -81,6 +102,15 @@ struct SpendProgressEditor: View {
                     }
                     Text(explanation).font(.caption).foregroundStyle(Art.muted)
                     ForEach(goal.progress.fields) { field in fieldEditor(field) }
+                    if weeklyField != nil, let weeks = values["weeks"] {
+                        Toggle("手填周数已包含截止日所在周", isOn: Binding(
+                            get: { countsWeek }, set: { includesWeek = $0 }
+                        ))
+                        .disabled(weeks == 0 || weeks > previousWeeks)
+                        .onChange(of: through) { old, new in
+                            if !SpendMonth.calendar.isDate(old, equalTo: new, toGranularity: .weekOfYear) { includesWeek = nil }
+                        }
+                    }
                     if let problem { Label(problem, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(Art.warmInk) }
                     if problem == nil {
                         resultSection(checkpoint.map { preview($0) } ?? (goal.progress.checkpoint == nil ? goal : preview(nil)))
@@ -110,7 +140,7 @@ struct SpendProgressEditor: View {
             return "填单张指定卡的累计。进度取手填累计与流水单卡最高值。"
         }
         if let field = goal.progress.fields.first, case .weeks = field.unit {
-            return "每周至少 3 笔且合计满 ¥200。统计日所在周包含在手填周数内，之后的达标周会自动累加。"
+            return "每周至少 3 笔且合计满 ¥200。手填周数若未包含截止日所在周，流水达标时会自动补计该周。"
         }
         return "填截至当天的完整合格累计。该日之后的合格流水会接着累加。留空的项目继续按流水算。"
     }

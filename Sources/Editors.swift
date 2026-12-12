@@ -253,6 +253,7 @@ struct BenefitEditor: View {
     @State private var progressText: String
     @State private var targetText: String
     @State private var automatic: Bool
+    @State private var replaceTemplate: Bool
     @State private var spendingRule: BenefitSpendingRule
     @State private var goalAmount: String
     @State private var goalPurchases: String
@@ -276,12 +277,12 @@ struct BenefitEditor: View {
         var rule: RepeatRule
     }
 
-    init(benefit: Benefit, cards: [Card], onSave: @escaping (Benefit, Bool) async throws -> Void) {
+    init(benefit: Benefit, cards: [Card], newTemplateCopy: Bool = false, onSave: @escaping (Benefit, Bool) async throws -> Void) {
         var draft = benefit
         draft.bank = BankBrand.displayName(for: benefit.bank)
         _draft = State(initialValue: draft)
         _scheduled = State(initialValue: benefit.schedule.date != nil)
-        existing = !benefit.title.isEmpty
+        existing = !benefit.title.isEmpty && !newTemplateCopy
         originalSchedule = benefit.schedule
         let defaultDate = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0,
             of: Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()) ?? Date()
@@ -291,6 +292,7 @@ struct BenefitEditor: View {
         _progressText = State(initialValue: benefit.progress.map { String($0) } ?? "")
         _targetText = State(initialValue: benefit.target.map { String($0) } ?? "")
         let rule = benefit.spendingRule ?? BenefitSpendingRule()
+        _replaceTemplate = State(initialValue: !newTemplateCopy)
         _automatic = State(initialValue: benefit.spendingRule != nil)
         _spendingRule = State(initialValue: rule)
         _goalAmount = State(initialValue: rule.amount.map(SpendMoney.editable) ?? "")
@@ -396,13 +398,25 @@ struct BenefitEditor: View {
                     Toggle("需要报名", isOn: $spendingRule.requiresEnrollment)
                     Spacer()
                 }
+                if [goalAmount, goalPurchases, goalPoints].filter({ !$0.editorTrimmed.isEmpty }).count > 1 {
+                    Picker("达标条件", selection: Binding(get: { spendingRule.anyTargetSuffices == true },
+                                                    set: { spendingRule.anyTargetSuffices = $0 ? true : nil })) {
+                        Text("全部满足").tag(false)
+                        Text("满足任一项").tag(true)
+                    }
+                }
+                if !goalMinimum.editorTrimmed.isEmpty && !goalAmount.editorTrimmed.isEmpty && !goalPurchases.editorTrimmed.isEmpty {
+                    Toggle("单笔最低金额仅用于统计笔数", isOn: Binding(get: { spendingRule.minimumForCountOnly == true },
+                        set: { spendingRule.minimumForCountOnly = $0 ? true : nil }))
+                }
                 EditorField(title: "达标奖励") {
                     TextField("例如 100 元券或 50,000 积分", text: $spendingRule.reward).accessibilityLabel("达标奖励")
                 }
                 Text("填写至少一项目标。金额和笔数会累计合格流水，积分可填银行实际发放值。")
                     .font(.caption).foregroundStyle(Art.muted)
                 if spendingRule.replacesTemplate != nil {
-                    Text("保存后，该模板在适用月份会使用你的达标目标。")
+                    Toggle("用此目标替换内置活动", isOn: $replaceTemplate)
+                    Text(replaceTemplate ? "适用月份将按上方条件计算。请核对活动是否另有分档或指定商户要求。" : "个人目标单独统计，内置活动继续按原规则计算。")
                         .font(.caption).foregroundStyle(Art.muted)
                 }
             }
@@ -561,6 +575,8 @@ struct BenefitEditor: View {
                 error = "活动结束日期应与开始日期同日或更晚。"
                 return
             }
+            if !replaceTemplate { rule.replacesTemplate = nil }
+            if rule.purchases == nil { rule.minimumForCountOnly = nil }
             rule.reward = rule.reward.editorTrimmed
             benefit.spendingRule = rule
         } else { benefit.spendingRule = nil }

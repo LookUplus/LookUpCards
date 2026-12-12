@@ -301,6 +301,17 @@ struct SpendMemoFilter: Identifiable, Codable, Equatable {
     }
 }
 
+struct SpendEntrySelection {
+    let matching: [SpendEntry]
+    let visible: [SpendEntry]
+
+    init(entries: [SpendEntry], memo: SpendMemoFilter?, status: SpendPaymentStatus?) {
+        let rows = memo.map { entries.filter($0.matches) } ?? entries
+        matching = rows
+        visible = status.map { target in rows.filter { $0.status == target } } ?? rows
+    }
+}
+
 struct SpendLedger: Codable, Equatable {
     var entries: [SpendEntry] = []
     var enrolled: Set<String> = []
@@ -362,6 +373,8 @@ struct BenefitSpendingRule: Codable, Equatable {
     var points: Int64?
     var reward = ""
     var requiresEnrollment = false
+    var anyTargetSuffices: Bool?
+    var minimumForCountOnly: Bool?
     var progressKey: String?
     var replacesTemplate: String?
 
@@ -384,6 +397,10 @@ struct BenefitSpendingRule: Codable, Equatable {
 struct SpendCheckpoint: Codable, Equatable {
     let through: Date
     let values: [String: Int64]
+    var includesCutoffWeek: Bool? = nil
+
+    // Earlier versions treated the cutoff week as part of every positive weekly total.
+    var countsCutoffWeek: Bool { (values["weeks"] ?? 0) > 0 && (includesCutoffWeek ?? true) }
 }
 
 struct SpendProgressField: Identifiable {
@@ -471,12 +488,25 @@ struct SpendProgressField: Identifiable {
               singleCardMaximum: false, maximumCount: maximum.map(Int64.init))
     }
 
+    func weekQualified(through date: Date) -> Bool {
+        let calendar = SpendMonth.calendar
+        guard case .weeks = unit, case .occurrences(let dates) = source,
+              let week = calendar.dateInterval(of: .weekOfYear, for: date),
+              let day = calendar.dateInterval(of: .day, for: date) else { return false }
+        return dates.contains { $0 >= week.start && $0 < day.end }
+    }
+
     func value(_ checkpoint: SpendCheckpoint? = nil, wholeYuan: Bool = false) -> Int64 {
         guard let checkpoint, let amount = checkpoint.values[id] else { return subtotal(wholeYuan: wholeYuan) }
         let base = wholeYuan ? amount / 100 * 100 : amount
         if singleCardMaximum { return max(base, subtotal(wholeYuan: wholeYuan)) }
         let start = SpendMonth.calendar.startOfDay(for: checkpoint.through)
-        let later = SpendMonth.calendar.date(byAdding: .day, value: 1, to: start)!
+        let later: Date
+        if case .weeks = unit, let week = SpendMonth.calendar.dateInterval(of: .weekOfYear, for: start) {
+            later = checkpoint.countsCutoffWeek ? week.end : week.start
+        } else {
+            later = SpendMonth.calendar.date(byAdding: .day, value: 1, to: start)!
+        }
         let count = base + subtotal(since: later, wholeYuan: wholeYuan)
         return maximumCount.map { min($0, count) } ?? count
     }
@@ -542,6 +572,7 @@ struct SpendMeter: Identifiable {
     let target: Int64
     let unit: Unit
     var requiredForEligibility = true
+    var purchaseMinimum: Int64?
     var id: String { label }
     var fraction: Double { target > 0 ? min(1, Double(value) / Double(target)) : 1 }
     var met: Bool { value >= target }
@@ -583,6 +614,29 @@ struct SpendGoal: Identifiable {
     var achievedLabel: String?
     var benefitID: UUID?
     var replacesTemplate: String?
+
+    var editableRule: BenefitSpendingRule {
+        let dates = progress.dates
+        var rule = BenefitSpendingRule(period: carryover ? .fixed : .monthly,
+                                     starts: dates.lowerBound, ends: dates.upperBound,
+                                     channels: channels, reward: reward,
+                                     requiresEnrollment: enroll, replacesTemplate: id)
+        rule.anyTargetSuffices = alternative ? true : nil
+        for meter in meters where meter.requiredForEligibility {
+            switch meter.unit {
+            case .currency(let currency) where rule.amount == nil:
+                rule.amount = meter.target
+                rule.currency = currency
+            case .transactions where rule.purchases == nil:
+                rule.purchases = meter.target
+                rule.minimumPurchase = meter.purchaseMinimum
+                rule.minimumForCountOnly = meter.purchaseMinimum == nil ? nil : true
+            case .points where rule.points == nil: rule.points = meter.target
+            default: break
+            }
+        }
+        return rule
+    }
 
     var groups: Set<SpendGroup> { Set(channels.compactMap(\.group)) }
     var enroll: Bool { !enrollmentKeys.isEmpty }

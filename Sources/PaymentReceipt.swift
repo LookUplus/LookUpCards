@@ -117,11 +117,7 @@ struct PaymentReceipt: Sendable {
                 + matches(in: row + (row.hasSuffix("方式") || row.hasSuffix("方式:") ? next : ""), #"[(（*＊]([0-9]{4})[)）]?$"#)
         }
         receipt.lastFour = unique(paymentMethod)
-        let dateRows = rows.filter { $0.contains("支付时间") || $0.contains("付款时间") || $0.contains("交易时间") }
-        let parsedDates = (dateRows.isEmpty ? rows : dateRows)
-            .flatMap { matches(in: $0, #"(20[0-9]{2}[-年/.][0-9]{1,2}[-月/.][0-9]{1,2})(?![0-9])"#) }
-            .compactMap(parseDate)
-        receipt.date = unique(parsedDates)
+        receipt.date = paymentDate(in: rows, confirmed: receipt.confirmed)
         let name = fieldValues(in: rows, #"收款方|商户名称|收款商户|商家名称"#).first
             ?? fieldValues(in: rows, #"商品名称|商品(?!金额)|交易说明"#).first
             ?? fieldValues(in: rows, #"商户全称"#).first
@@ -155,6 +151,22 @@ struct PaymentReceipt: Sendable {
             if !detected.isEmpty { return unique(detected) ?? .unknown }
         }
         return .unknown
+    }
+
+    private static func paymentDate(in rows: [String], confirmed: Bool) -> Date? {
+        let labels = #"(?:支付|付款|交易)(?:成功|完成)?(?:时间|日期)"#
+        let datePattern = #"^(20[0-9]{2}[-年/.][0-9]{1,2}[-月/.][0-9]{1,2})(?![0-9])"#
+        let values = fieldValues(in: rows, labels)
+        if !values.isEmpty {
+            return unique(values.flatMap { matches(in: $0, datePattern) }.compactMap(parseDate))
+        }
+        // Some compact receipts show one standalone timestamp. A labelled order or refund
+        // date on the same receipt makes that fallback ambiguous.
+        guard confirmed, !rows.contains(where: {
+            $0.range(of: #"时间|日期|有效期|到期|截止|退款|下单|创建|入账"#, options: .regularExpression) != nil
+        }) else { return nil }
+        let timestamp = datePattern + #"(?:日)?(?:[ T]+[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)?$"#
+        return unique(rows.flatMap { matches(in: $0, timestamp) }.compactMap(parseDate))
     }
 
     private static func displayedAmount(in rows: [String], channel: SpendChannel) -> Int64? {

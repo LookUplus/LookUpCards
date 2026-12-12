@@ -207,7 +207,7 @@ final class ReceiptInbox: ObservableObject {
               page.cards.contains(where: { $0.id == card }),
               let channel = values["channel"].flatMap(SpendChannel.init),
               let scene = values["scene"].flatMap(SpendScene.init) else {
-            return retry("请核对实付金额、信用卡、支付渠道及可选日期。")
+            return retry("请核对实付金额、信用卡、支付渠道和支付日期。")
         }
         let orderText = values["order"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let order = SpendMoney.cents(orderText)

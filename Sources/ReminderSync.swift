@@ -8,13 +8,16 @@ struct ReminderAgenda {
     }
 
     let upcoming: [Benefit]
+    let missingSources: [Benefit]
     let seriesByFirstID: [UUID: Series]
     let continuationIDs: Set<UUID>
 
     init(_ benefits: [Benefit]) {
-        let pending = benefits.filter { !$0.isCompleted }
+        let incomplete = benefits.filter { !$0.isCompleted }
+        let pending = incomplete.filter { $0.sourceUnavailable != true }
+        missingSources = incomplete.filter { $0.sourceUnavailable == true }.sorted(by: Self.byDate)
         let linked = pending.compactMap { benefit -> (UUID, Benefit)? in
-            guard benefit.sourceUnavailable != true, !benefit.localScheduleOverride,
+            guard !benefit.localScheduleOverride,
                   let id = benefit.source?.linkedBenefitID, benefit.schedule.date != nil else { return nil }
             return (id, benefit)
         }
@@ -27,14 +30,16 @@ struct ReminderAgenda {
             seriesByFirstID[series.first.id] = series
             continuationIDs.formUnion(members.map(\.id).filter { $0 != series.first.id })
         }
-        upcoming = pending.filter { !continuationIDs.contains($0.id) }.sorted { a, b in
-            let first = a.schedule.date ?? .distantFuture
-            let second = b.schedule.date ?? .distantFuture
-            if first == second { return a.title.localizedCompare(b.title) == .orderedAscending }
-            return first < second
-        }
+        upcoming = pending.filter { !continuationIDs.contains($0.id) }.sorted(by: Self.byDate)
         self.seriesByFirstID = seriesByFirstID
         self.continuationIDs = continuationIDs
+    }
+
+    private static func byDate(_ a: Benefit, _ b: Benefit) -> Bool {
+        let first = a.schedule.date ?? .distantFuture
+        let second = b.schedule.date ?? .distantFuture
+        if first == second { return a.title.localizedCompare(b.title) == .orderedAscending }
+        return first < second
     }
 
     private static func makeSeries(_ members: [Benefit]) -> Series? {

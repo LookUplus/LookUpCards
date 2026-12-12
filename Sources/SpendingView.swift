@@ -46,7 +46,7 @@ struct SpendingView: View {
 
     var body: some View {
         let inActivityPeriod = SpendMonth.supported.contains(month)
-        let allGoals = inActivityPeriod && (!ledgerShown || shareShown)
+        let allGoals = inActivityPeriod && !ledgerShown
             ? SpendCatalog(library: library.data, month: month).goals : []
         let goals = allGoals.filter { goal in
             (group.map(goal.groups.contains) ?? true) && (cardID.map(goal.cardIDs.contains) ?? true)
@@ -107,12 +107,18 @@ struct SpendingView: View {
             }
         }
         .sheet(isPresented: $shareShown) {
-            SpendShareSheet(report: SpendShareReport(month: month, goals: goals, entries: shownEntries.filter(\.isPaid),
-                                                    cards: creditCards))
+            if ledgerShown {
+                SpendShareSheet(report: SpendShareReport(month: month, content: .ledger,
+                    entries: filteredLedger.visible, cards: creditCards))
+            } else {
+                SpendShareSheet(report: SpendShareReport(month: month, content: .progress(goals),
+                    entries: shownEntries.filter(\.isPaid), cards: creditCards))
+            }
         }
         .sheet(isPresented: $managingHiddenGoals) { hiddenGoalManager }
         .sheet(item: $goalEditor) { benefit in
-            BenefitEditor(benefit: benefit, cards: creditCards) { updated, publish in
+            BenefitEditor(benefit: benefit, cards: creditCards,
+                          newTemplateCopy: benefit.spendingRule?.replacesTemplate != nil && !library.data.benefits.contains { $0.id == benefit.id }) { updated, publish in
                 try await library.saveBenefit(updated, publish: publish)
             }
         }
@@ -500,24 +506,10 @@ struct SpendingView: View {
     }
 
     private func customize(_ goal: SpendGoal) {
-        let dates = goal.progress.dates
-        var rule = BenefitSpendingRule(period: goal.carryover ? .fixed : .monthly,
-                                     starts: dates.lowerBound, ends: dates.upperBound,
-                                     channels: goal.channels, reward: goal.reward,
-                                     requiresEnrollment: goal.enroll, replacesTemplate: goal.id)
-        for meter in goal.meters where meter.requiredForEligibility {
-            switch meter.unit {
-            case .currency(let currency) where rule.amount == nil:
-                rule.amount = meter.target
-                rule.currency = currency
-            case .transactions where rule.purchases == nil: rule.purchases = meter.target
-            case .points where rule.points == nil: rule.points = meter.target
-            default: break
-            }
-        }
+        let rule = goal.editableRule
         let details = [goal.rule, goal.source?.absoluteString].compactMap { $0 }.joined(separator: "\n\n")
         goalEditor = Benefit(cardID: goal.cardIDs.count == 1 ? goal.cardIDs.first : nil,
-                             bank: goal.bank, title: goal.title, details: details,
+                             bank: goal.bank, title: goal.title + "（个人目标）", details: details,
                              category: .spending, spendingRule: rule)
     }
 
@@ -635,12 +627,15 @@ struct SpendingView: View {
         }.padding(13).frame(maxWidth: .infinity, alignment: .leading).modifier(Panel(radius: 12))
     }
 
+    private var filteredLedger: SpendEntrySelection {
+        SpendEntrySelection(entries: shownEntries, memo: memoFilter, status: paymentFilter)
+    }
+
     private var entries: some View {
-        let filter = memoFilter
-        let matching = filter.map { shownEntries.filter($0.matches) } ?? shownEntries
-        let visible = matching.filter { paymentFilter == nil || $0.status == paymentFilter }
-        let paid = matching.filter(\.isPaid)
-        let planned = matching.filter { $0.status == .planned }
+        let selection = filteredLedger
+        let visible = selection.visible
+        let paid = selection.matching.filter(\.isPaid)
+        let planned = selection.matching.filter { $0.status == .planned }
         let cardsByID = Dictionary(creditCards.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return VStack(alignment: .leading, spacing: 12) {
             ViewThatFits(in: .horizontal) {
@@ -661,7 +656,7 @@ struct SpendingView: View {
             if visible.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("暂无符合筛选的流水").foregroundStyle(Art.muted)
-                    if filter != nil || paymentFilter != nil {
+                    if memoFilter != nil || paymentFilter != nil {
                         Button("清除流水筛选") {
                             memoFilterID = nil
                             paymentFilter = nil

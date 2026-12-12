@@ -6,18 +6,49 @@ import SwiftUI
 
 struct SpendShareReport {
     let month: SpendMonth
-    let goals: [SpendGoal]
+    enum Content {
+        case progress([SpendGoal])
+        case ledger
+    }
+    let content: Content
     let entries: [SpendEntry]
     let cards: [Card]
 
-    func html(includeEntries: Bool) -> Data {
-        let summary = SpendGroup.allCases.map { group in
-            let rows = entries.filter { $0.channel.group == group }
-            let cny = rows.filter { $0.currency == .cny }.total
-            let hkd = rows.filter { $0.currency == .hkd }.total
-            let values = hkd > 0 ? (cny > 0 ? SpendMoney.label(cny) + " / " : "") + SpendMoney.label(hkd, .hkd) : SpendMoney.label(cny)
-            return "<div class=channel><span>\(group.rawValue)</span><strong>\(Self.escape(values))</strong><span>\(rows.count) 笔</span></div>"
+    var title: String {
+        switch content {
+        case .ledger: "大额流水"
+        case .progress: "消费进度"
+        }
+    }
+
+    private func summaryHTML(for status: SpendPaymentStatus) -> String {
+        let matching = entries.filter { $0.status == status }
+        guard !matching.isEmpty else { return "" }
+        let channels = SpendGroup.allCases.map { group in
+            let rows = matching.filter { $0.channel.group == group }
+            let amounts = SpendCurrency.allCases.compactMap { currency -> String? in
+                let currencyRows = rows.filter { $0.currency == currency }
+                guard !currencyRows.isEmpty else { return nil }
+                let amount = currencyRows.reduce(Int64(0)) { $0 + (status == .paid ? $1.actualAmount : $1.amount) }
+                return SpendMoney.label(amount, currency)
+            }
+            let total = amounts.isEmpty ? SpendMoney.label(0) : amounts.joined(separator: " / ")
+            return "<div class=channel><span>\(group.rawValue)</span><strong>\(Self.escape(total))</strong><span>\(rows.count) 笔</span></div>"
         }.joined()
+        return "<h2>\(status.label)汇总</h2><div class=summary>\(channels)</div>"
+    }
+
+    func html(includeEntries: Bool) -> Data {
+        let goals: [SpendGoal]
+        let summary: String
+        switch content {
+        case .ledger:
+            goals = []
+            summary = entries.isEmpty ? "<p>当前筛选下没有流水。</p>" : summaryHTML(for: .paid) + summaryHTML(for: .planned)
+        case .progress(let selected):
+            goals = selected
+            summary = entries.isEmpty ? "<p>暂无已刷流水。</p>" : summaryHTML(for: .paid)
+        }
         let goalCards = goals.map { goal -> String in
             let meters = goal.meters.map { meter in
                 "<div class=measure><span>\(Self.escape(meter.label))</span><span>\(Self.escape(meter.text))</span><progress max=100 value=\(Int(meter.fraction * 100))></progress></div>"
@@ -28,7 +59,7 @@ struct SpendShareReport {
             let status = goal.progress.checkpoint == nil ? goal.status.label : "含手填累计 · " + goal.status.label
             return "<article><header><span>\(Self.escape(goal.bank))</span><span>\(Self.escape(status))</span></header><h2>\(Self.escape(goal.title))</h2><p>\(Self.escape(goal.reward))</p>\(extra)\(meters)<details><summary>细则</summary><p>\(Self.escape(rule))</p></details></article>"
         }.joined()
-        let transactions = includeEntries ? transactionHTML() : ""
+        let transactions = includeEntries && !entries.isEmpty ? transactionHTML() : ""
         return Data("""
         <!doctype html><html lang=zh-Hans><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
         <meta name=referrer content=no-referrer><title>LookUp Cards · 月度消费</title><style>
@@ -38,7 +69,7 @@ struct SpendShareReport {
         main{max-width:700px;margin:auto}h1{font-size:1.85rem;line-height:1.2;margin:4px 0 10px}h2{font-size:1.05rem;margin:4px 0}p{margin:6px 0;color:var(--muted)}.brand,.plan,strong{font-weight:650}.brand,.plan{color:var(--accent)}
         .summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:18px 0}.channel,article,.transactions{background:var(--panel);border:1px solid var(--border);border-radius:13px;padding:12px}.channel span,.channel strong{display:block;overflow-wrap:anywhere}.channel span,article header{color:var(--muted);font-size:.78rem}.goals{display:grid;gap:9px}article header{display:flex;justify-content:space-between;gap:5px}.measure{margin:8px 0;display:grid;grid-template-columns:1fr auto;gap:3px;font-size:.82rem}progress{grid-column:1/-1;width:100%;accent-color:var(--accent);height:.5rem}details{margin-top:10px}summary{color:var(--accent);cursor:pointer}.transactions{margin-top:13px}table{width:100%;border-collapse:collapse;text-align:left;font-size:.84rem}td,th{padding:6px 2px;border-bottom:1px solid var(--border)}td:last-child,th:last-child{text-align:right}.footer{margin-top:14px;font-size:.82rem}
         details p{white-space:pre-line}
-        </style></head><body><main><div class=brand>LookUp Cards</div><h1>\(month.label)消费进度</h1><p>Mac 分享时的快照。奖励资格、名额与实际到账以银行为准。</p><h2>已刷汇总</h2><div class=summary>\(summary)</div><div class=goals>\(goalCards)</div>\(transactions)<p class=footer>只读局域网分享</p></main></body></html>
+        </style></head><body><main><div class=brand>LookUp Cards</div><h1>\(month.label) · \(title)</h1>\(summary)<div class=goals>\(goalCards)</div>\(transactions)<p class=footer>只读局域网分享</p></main></body></html>
         """.utf8)
     }
 
@@ -48,9 +79,9 @@ struct SpendShareReport {
             let name = entry.cardID.flatMap { names[$0] } ?? entry.bankHint.map(BankBrand.displayName) ?? "待核对卡片"
             let date = entry.hasExactDate ? SpendMonth.shortDay(entry.date) : "\(SpendMonth(entry.date).month) 月"
             let amount = SpendMoney.label(entry.amount, entry.currency) + (entry.grossOnly == true ? " 券前" : "")
-            return "<tr><td>\(date)</td><td>\(Self.escape(name))</td><td>\(entry.channel.rawValue)</td><td>\(Self.escape(amount))</td></tr>"
+            return "<tr><td>\(date)</td><td>\(Self.escape(name))</td><td>\(entry.channel.rawValue)</td><td>\(entry.status.label)</td><td>\(Self.escape(amount))</td></tr>"
         }.joined()
-        return "<section class=transactions><h2>已刷流水</h2><table><thead><tr><th>日期</th><th>卡片</th><th>渠道</th><th>实付</th></tr></thead><tbody>\(rows)</tbody></table></section>"
+        return "<section class=transactions><h2>流水明细</h2><table><thead><tr><th>日期</th><th>卡片</th><th>渠道</th><th>状态</th><th>金额</th></tr></thead><tbody>\(rows)</tbody></table></section>"
     }
 
     static func escape(_ raw: String) -> String {
@@ -254,13 +285,14 @@ struct SpendShareSheet: View {
                 Spacer()
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            Text("\(report.month.label) · 当前筛选 · 只读快照").font(.subheadline).foregroundStyle(Art.muted)
+            Text("\(report.month.label) · \(report.title) · \(report.entries.count) 笔").font(.subheadline).foregroundStyle(Art.muted)
             if let url = session.url, let expires = session.expires {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
+                let qr = makeSpendQR(url)
+                TimelineView(.periodic(from: expires.addingTimeInterval(-600), by: 60)) { context in
                     if context.date >= expires {
                         Text("链接已到期").foregroundStyle(Art.muted).onAppear { session.stop() }
                     } else {
-                        if let qr = makeSpendQR(url) {
+                        if let qr {
                             Image(nsImage: qr).interpolation(.none).resizable().scaledToFit()
                                 .frame(width: 200, height: 200).padding(14).background(.white, in: RoundedRectangle(cornerRadius: 12))
                                 .frame(maxWidth: .infinity).accessibilityLabel("分享二维码")
@@ -287,9 +319,9 @@ struct SpendShareSheet: View {
                     Text("未找到连接中的局域网 IPv4 地址。连接同一 Wi-Fi 后重新检查。")
                         .font(.subheadline).foregroundStyle(Art.muted)
                 }
-                Toggle("同时分享逐笔金额、日期和渠道", isOn: $includeEntries)
+                Toggle("附上逐笔明细（卡名、日期、渠道、状态、金额）", isOn: $includeEntries)
                     .disabled(report.entries.isEmpty)
-                Text("分享内容为当前筛选下的消费进度与权益细则。生成后有效 10 分钟，关闭窗口即停止分享。")
+                Text("链接有效 10 分钟，关闭窗口即停止分享。")
                     .font(.caption).foregroundStyle(Art.muted)
                 HStack {
                     Button("重新检查网络") { available = SpendLANAddress.available(); address = available.first }

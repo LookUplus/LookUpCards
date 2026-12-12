@@ -90,9 +90,9 @@ struct SpendCatalog {
     }
 
     private func count(_ label: String, _ value: Int, _ target: Int, unit: SpendMeter.Unit = .transactions,
-                       requiredForEligibility: Bool = true) -> SpendMeter {
+                       requiredForEligibility: Bool = true, purchaseMinimum: Int64? = nil) -> SpendMeter {
         SpendMeter(label: label, value: Int64(value), target: Int64(target), unit: unit,
-                   requiredForEligibility: requiredForEligibility)
+                   requiredForEligibility: requiredForEligibility, purchaseMinimum: purchaseMinimum)
     }
 
     private func funds(_ cents: Int64, _ currency: SpendCurrency = .cny) -> String { SpendMoney.label(cents, currency) }
@@ -113,11 +113,12 @@ struct SpendCatalog {
             let channels = rule.channels.isEmpty ? Self.all : rule.channels
             let entries = transactions(eligible, channels, currency: rule.currency, interval: interval,
                                        issuerWide: benefit.cardID == nil)
-                .filter { $0.amount >= (rule.minimumPurchase ?? 0) }
+            let aboveMinimum = entries.filter { $0.amount >= (rule.minimumPurchase ?? 0) }
+            let amountEntries = rule.minimumForCountOnly == true ? entries : aboveMinimum
             let id = rule.progressKey ?? "benefit-spending-\(benefit.id.uuidString.lowercased())"
             var fields: [SpendProgressField] = []
-            if rule.amount != nil { fields.append(.amount("合格消费", entries, currency: rule.currency)) }
-            if rule.purchases != nil { fields.append(.purchases("合格笔数", entries)) }
+            if rule.amount != nil { fields.append(.amount("合格消费", amountEntries, currency: rule.currency)) }
+            if rule.purchases != nil { fields.append(.purchases("合格笔数", aboveMinimum)) }
             if rule.points != nil { fields.append(.entered("银行已发积分", id: "points", unit: .points)) }
             guard !eligible.isEmpty, !fields.isEmpty else { return nil }
             let progress = progress(id, fields, interval: interval)
@@ -136,7 +137,7 @@ struct SpendCatalog {
                               reward: rule.reward.isEmpty ? "消费达标" : rule.reward, rule: summary,
                               status: .confirmed, source: benefit.renewal?.sources.first?.absoluteString,
                               enroll: rule.requiresEnrollment, enrollmentMonths: [SpendMonth(interval.start)],
-                              carryover: rule.period != .monthly, meters: meters)
+                              carryover: rule.period != .monthly, alternative: rule.anyTargetSuffices == true, meters: meters)
             result.benefitID = benefit.id
             result.replacesTemplate = rule.replacesTemplate
             return result
@@ -231,8 +232,13 @@ struct SpendCatalog {
             let end = calendar.date(byAdding: .day, value: 7, to: start)!
             return weeklyEntries.filter { $0.hasExactDate && start <= $0.date && $0.date < end }
         }
-        let qualifiedWeekStarts = zip(weekStarts, weeks).compactMap { start, entries in
-            entries.count >= 3 && entries.total >= 20_000 ? start : nil
+        let qualifiedWeekDates = weeks.compactMap { entries -> Date? in
+            var cents: Int64 = 0
+            for (index, entry) in entries.sorted(by: { $0.date < $1.date }).enumerated() {
+                cents += entry.actualAmount
+                if index >= 2 && cents >= 20_000 { return entry.date }
+            }
+            return nil
         }
         let weekLabels = weekStarts.map { date in
             let end = calendar.date(byAdding: .day, value: 6, to: date)!
@@ -251,7 +257,7 @@ struct SpendCatalog {
                              .occurrences("附卡达标天数", addonDays.sorted(), id: "days", unit: .days,
                                           maximum: month.days.count))
         let weekly = progress("ccb-weekly",
-                              .occurrences("已达标周数", qualifiedWeekStarts, id: "weeks", unit: .weeks,
+                              .occurrences("已达标周数", qualifiedWeekDates, id: "weeks", unit: .weeks,
                                            maximum: weekStarts.count), interval: weeklyRange)
         let coupon = progress("ccb-coupon", .purchases("合格笔数", fast), .amount("合格消费", fast))
         let couponSpend = coupon.value()
@@ -471,7 +477,7 @@ struct SpendCatalog {
         var results: [SpendGoal] = [
             goal(eliteProgress, "精英白 · 旅行包消费", cards: elite, reward: "取得当月旅行包兑换资格",
                  rule: "达标｜当月 5 笔各满 ¥388，或累计消费满 ¥3,000，满足一项即可。\n口径｜通过笔数达标时，5 笔至少合计 ¥1,940。",
-                 alternative: true, meters: [count("单笔满 ¥388", Int(eliteProgress.value("purchases")), 5),
+                 alternative: true, meters: [count("单笔满 ¥388", Int(eliteProgress.value("purchases")), 5, purchaseMinimum: 38_800),
                                             amount("累计消费", eliteProgress.value(), 3000)], plan: "5 笔 ¥388，或累计 ¥3,000"),
             goal(pack, "至高 5 倍积分包", cards: bank, channels: SpendChannel.wallets, reward: "封顶 50,000 额外积分",
                  rule: "档位｜合格网络消费不足 ¥10,000 额外加赠 2 倍基础积分，满 ¥10,000 额外加赠 5 倍。\n口径｜拿满加赠还需约 10,000 基础积分。逐笔取整、券后实付和卡种计分会影响结果。\n期限｜生效后 30 天。跨月时可按有效期内已核实的金额填写进度。",
