@@ -11,24 +11,8 @@ struct NASSidebarButton: View {
         Button {
             showing = true
         } label: {
-            HStack(spacing: 9) {
-                Image(systemName: sync.icon)
-                    .font(.system(size: 14, weight: .medium))
-                    .frame(width: 29, height: 29)
-                    .background(Art.wash, in: RoundedRectangle(cornerRadius: 9))
-                    .foregroundStyle(Art.warmInk)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("NAS 同步").font(.callout.weight(.semibold)).foregroundStyle(Art.ink)
-                    Text(detail).font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(sync.issue != nil || sync.conflict != nil ? Art.warmInk : Art.muted)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 2)
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(Art.muted)
-            }
-            .padding(.horizontal, 15).padding(.vertical, 12)
-            .contentShape(Rectangle())
-            .overlay(alignment: .top) { Divider().padding(.horizontal, 14) }
+            SidebarSyncRow(title: "NAS 同步", subtitle: detail, icon: sync.icon, actionIcon: "chevron.right",
+                           warning: sync.issue != nil || sync.conflict != nil)
         }
         .buttonStyle(.plain)
         .help("\(sync.status) · 完整卡号只存本机钥匙串")

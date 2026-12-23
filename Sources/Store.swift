@@ -27,7 +27,18 @@ final class CardLibrary: ObservableObject {
         return index
     }
 
-    @Published var status = ""
+    struct Notice: Identifiable {
+        let id = UUID()
+        let text: String
+        let warning: Bool
+    }
+
+    @Published var notice: Notice?
+
+    func announce(_ text: String, warning: Bool = false) {
+        notice = Notice(text: text, warning: warning)
+    }
+
     @Published var error: String?
     @Published var cardImportIssue: CardImport.ImportError?
     @Published private(set) var busy = false {
@@ -41,6 +52,9 @@ final class CardLibrary: ObservableObject {
     lazy var receiptInbox = ReceiptInbox(library: self)
 
     private let file: URL
+    @Published private(set) var reminderState: ReminderSyncState = .inactive
+    private var askedForReminders = false
+    private let reminderReader: any ReminderReading
     private let bridge: RemindersBridge
     let previewMode: Bool
     private var loadFailed = false
@@ -55,14 +69,16 @@ final class CardLibrary: ObservableObject {
     private var noteSyncTask: Task<Void, Never>?
     private var noteAttempts: [UUID: String] = [:]
 
-    init(file: URL? = nil, bridge: RemindersBridge? = nil) {
+    init(file: URL? = nil, bridge: RemindersBridge? = nil, reminderReader: (any ReminderReading)? = nil) {
         let environment = ProcessInfo.processInfo.environment
         previewMode = environment["LOOKUP_CARDS_DEMO"] == "1" || CommandLine.arguments.contains("--demo")
             || Bundle.main.object(forInfoDictionaryKey: "LookUpCardsDemo") as? Bool == true
         let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("LookUpCards", isDirectory: true)
         self.file = file ?? directory.appendingPathComponent(previewMode ? "demo.json" : "library.json")
-        self.bridge = bridge ?? RemindersBridge()
+        let bridge = bridge ?? RemindersBridge()
+        self.bridge = bridge
+        self.reminderReader = reminderReader ?? bridge
         if !previewMode && FileManager.default.fileExists(atPath: self.file.path) {
             do {
                 let saved = try JSONDecoder().decode(Library.self, from: Data(contentsOf: self.file))
@@ -183,10 +199,10 @@ final class CardLibrary: ObservableObject {
                 next.benefitNoteLinks = links
                 try commit(next)
             }
-            status = outcome.label
+            announce(outcome.label, warning: outcome.link == nil)
         } catch {
             if allowCreation { self.error = error.localizedDescription }
-            else { status = "备忘录待同步 · \(error.localizedDescription)" }
+            else { announce("备忘录待同步 · \(error.localizedDescription)", warning: true) }
         }
     }
 
@@ -277,16 +293,35 @@ final class CardLibrary: ObservableObject {
                 Self.apply(saved, to: &review, cards: data.cards)
                 try setBenefit(review)
             }
-            if interactive { status = "已同步月度核对提醒" }
+            if interactive { announce("已同步月度核对提醒") }
         } catch {
             if interactive { self.error = "消费记录已保存在本机。\(error.localizedDescription)" }
-            else { status = "月度提醒待同步" }
+            else { announce("月度提醒待同步", warning: true) }
         }
     }
 
+    private var hasReminderHistory: Bool {
+        data.lastImport != nil || data.benefits.contains { $0.source != nil || $0.reminderID != nil }
+    }
+
+    private func setReminderState(_ state: ReminderSyncState) {
+        if reminderState != state { reminderState = state }
+    }
+
     func queueReminderRefresh() {
-        guard !previewMode, !loadFailed, bridge.hasAccess,
-              data.lastImport != nil || data.benefits.contains(where: { $0.source != nil }) else { return }
+        guard !previewMode, !loadFailed, hasReminderHistory || reminderState != .inactive else { return }
+        switch reminderReader.access {
+        case .blocked:
+            setReminderState(.blocked)
+            return
+        case .undetermined:
+            setReminderState(.needsApproval)
+            // An update can require fresh approval. Only ask automatically if
+            // this Mac has already linked reminders and the app is in front.
+            guard hasReminderHistory, !askedForReminders, NSApp?.isActive == true else { return }
+        case .granted:
+            if reminderState == .inactive { setReminderState(.waiting) }
+        }
         reminderRefreshPending = true
         guard !busy, reminderRefresh == nil else { return }
         reminderRefresh = Task { [weak self] in
@@ -305,23 +340,39 @@ final class CardLibrary: ObservableObject {
 
     private func refreshReminders(interactive: Bool) async {
         guard !busy, !previewMode, !loadFailed else { return }
+        if reminderReader.access == .undetermined {
+            guard interactive || (hasReminderHistory && !askedForReminders && NSApp?.isActive == true) else {
+                setReminderState(.needsApproval)
+                return
+            }
+            askedForReminders = true
+        }
         busy = true
         defer { busy = false }
         do {
-            let snapshots = try await bridge.fetch(refreshStore: true)
+            let snapshots = try await reminderReader.fetch(refreshStore: true)
+            // A revoked permission must not turn a valid library into an empty list.
+            guard reminderReader.access == .granted else { throw RemindersBridgeError.noAccess }
             try reconcileReminders(snapshots, recordCheck: interactive)
             if interactive {
-                status = "已读取 \(data.activeImported) 条待办、\(data.completeImported) 条已完成提醒"
+                announce("已读取 \(data.activeImported) 条待办、\(data.completeImported) 条已完成提醒")
             }
         } catch {
+            switch reminderReader.access {
+            case .undetermined: setReminderState(.needsApproval)
+            case .blocked: setReminderState(.blocked)
+            case .granted: setReminderState(.failed(error.localizedDescription))
+            }
             if interactive { self.error = error.localizedDescription }
         }
     }
 
     func reconcileReminders(_ snapshots: [ReminderSnapshot], recordCheck: Bool = false) throws {
+        let now = Date()
         var next = data.reconciling(snapshots)
-        if recordCheck || next != data { next.lastImport = .now }
+        if recordCheck || next != data { next.lastImport = now }
         try commit(next)
+        setReminderState(.checked(now))
     }
 
     func importCards() async {
@@ -363,7 +414,7 @@ final class CardLibrary: ObservableObject {
             let creditCount = result.cards.count(where: { $0.kind == .credit })
             let debitCount = result.cards.count - creditCount
             let summary = "已读取 \(creditCount) 张信用卡、\(debitCount) 张储蓄卡"
-            status = failed == 0 ? summary : "\(summary)，有 \(failed) 项未能完整读取或写入钥匙串"
+            announce(failed == 0 ? summary : "\(summary)，有 \(failed) 项未能完整读取或写入钥匙串", warning: failed != 0)
         } catch let issue as CardImport.ImportError {
             cardImportIssue = issue
         } catch { self.error = error.localizedDescription }
@@ -375,7 +426,7 @@ final class CardLibrary: ObservableObject {
         defer { busy = false }
         do {
             let count = try await CardImport.checkConnection()
-            status = "1Password 已连接 · 找到 \(count) 条卡片记录"
+            announce("1Password 已连接 · 找到 \(count) 条卡片记录")
         } catch let issue as CardImport.ImportError {
             cardImportIssue = issue
         } catch { self.error = error.localizedDescription }
@@ -396,7 +447,7 @@ final class CardLibrary: ObservableObject {
         if let index = next.cards.firstIndex(where: { $0.id == card.id }) { next.cards[index] = card }
         else { next.cards.append(card) }
         try commit(next)
-        status = "已保存卡片"
+        announce("已保存卡片")
     }
 
     func number(for card: Card) throws -> String? {
@@ -446,9 +497,37 @@ final class CardLibrary: ObservableObject {
         return benefit
     }
 
+    // An editor holds a value copy. Never put that copy's EventKit state back
+    // into the library after a later refresh or a move to the next occurrence.
+    nonisolated static func checkedBenefitEdit(_ updated: Benefit, replacing current: Benefit?, publish: Bool) throws -> Benefit {
+        var draft = updated
+        if !publish, let current {
+            // Only completion can be rebased safely. Other source changes can
+            // affect the title, notes or date the user is currently editing.
+            draft.isCompleted = current.isCompleted
+            draft.source?.isCompleted = current.source?.isCompleted ?? current.isCompleted
+            draft.source?.completionDate = current.source?.completionDate
+        }
+        guard draft.source == current?.source, draft.reminderID == current?.reminderID,
+              draft.sourceUnavailable == current?.sourceUnavailable, draft.linked == current?.linked,
+              draft.isCompleted == (current?.isCompleted ?? false) else {
+            throw Problem.staleBenefit
+        }
+        if publish {
+            guard draft.sourceUnavailable != true,
+                  draft.source != nil || (draft.reminderID == nil && draft.linked != true) else {
+                throw RemindersBridgeError.itemMissing
+            }
+            // Creating a reminder always creates a pending item.
+            if draft.source == nil && draft.isCompleted { throw Problem.completedLocal }
+        }
+        return editedBenefit(draft, replacing: current)
+    }
+
     func saveBenefit(_ updated: Benefit, publish: Bool) async throws {
-        if publish && busy { throw RemindersBridgeError.writeInProgress }
-        var benefit = Self.editedBenefit(updated, replacing: data.benefits.first { $0.id == updated.id })
+        guard !busy else { throw RemindersBridgeError.writeInProgress }
+        var benefit = try Self.checkedBenefitEdit(updated, replacing: data.benefits.first { $0.id == updated.id },
+                                                  publish: publish && !previewMode)
         try setBenefit(benefit)
         if publish && !previewMode {
             busy = true
@@ -458,11 +537,12 @@ final class CardLibrary: ObservableObject {
             let due = Self.components(benefit.schedule)
             let source: ReminderSnapshot
             do {
-                source = try await bridge.save(ReminderDraft(id: benefit.reminderID,
+                source = try await bridge.save(ReminderDraft(id: benefit.source?.id ?? benefit.reminderID,
                     externalID: benefit.source?.externalID, title: benefit.shortTitle,
                     benefitID: benefit.source?.linkedBenefitID ?? benefit.id,
                     dueDateComponents: due, recurrence: recurrence, expected: benefit.source))
             } catch {
+                if benefit.source != nil { queueReminderRefresh() }
                 throw Problem.sync(error.localizedDescription)
             }
             benefit.localTitleOverride = false
@@ -470,7 +550,7 @@ final class CardLibrary: ObservableObject {
             Self.apply(source, to: &benefit, cards: data.cards)
             try setBenefit(benefit)
         }
-        status = publish && !previewMode ? "已保存并同步提醒" : "已保存权益"
+        announce(publish && !previewMode ? "已保存并同步提醒" : "已保存权益")
     }
 
     func simplify(_ benefit: Benefit) async {
@@ -479,7 +559,7 @@ final class CardLibrary: ObservableObject {
         defer { busy = false }
         do {
             try await simplifyItem(benefit, original: original)
-            status = "已精简提醒事项中的文字"
+            announce("已精简提醒事项中的文字")
         } catch { self.error = error.localizedDescription }
     }
 
@@ -496,10 +576,11 @@ final class CardLibrary: ObservableObject {
                 done += 1
             } catch { issues += 1 }
         }
-        status = issues == 0 ? "已精简 \(done) 条提醒" : "已精简 \(done) 条 · \(issues) 条请重读后再试"
+        announce(issues == 0 ? "已精简 \(done) 条提醒" : "已精简 \(done) 条 · \(issues) 条请重读后再试", warning: issues != 0)
     }
 
     private func simplifyItem(_ benefit: Benefit, original: ReminderSnapshot) async throws {
+        try data.checkReminderAction(benefit)
         var next = benefit
         next.archiveNotes = next.archiveNotes ?? original.notes
         next.archiveTitle = next.archiveTitle ?? original.title
@@ -517,21 +598,23 @@ final class CardLibrary: ObservableObject {
         busy = true
         defer { busy = false }
         do {
+            try data.checkReminderAction(benefit)
             let completed = !benefit.isCompleted
             if let original = benefit.source, !previewMode {
                 _ = try await bridge.markCompleted(for: original, completed: completed)
                 do {
-                    try await reconcileReminders(bridge.fetch())
+                    try await reconcileReminders(bridge.fetch(refreshStore: true))
                 } catch {
-                    status = "已写入提醒事项，正在等待状态同步"
+                    announce("已写入提醒事项，正在等待状态同步", warning: true)
                     queueReminderRefresh()
                     return
                 }
-            } else if var next = data.benefits.first(where: { $0.id == benefit.id }) {
+            } else {
+                var next = benefit
                 next.isCompleted = completed
                 try setBenefit(next)
             }
-            status = completed ? "已完成" : "已重新打开"
+            announce(completed ? "已完成" : "已重新打开")
         } catch {
             queueReminderRefresh()
             self.error = error.localizedDescription
@@ -574,7 +657,7 @@ final class CardLibrary: ObservableObject {
             }
             throw error
         }
-        status = removedFromReminders ? "已删除权益及对应的 Apple 提醒" : "已删除本机权益"
+        announce(removedFromReminders ? "已删除权益及对应的 Apple 提醒" : "已删除本机权益")
     }
 
     func undoSimplify(_ benefit: Benefit) async {
@@ -582,13 +665,14 @@ final class CardLibrary: ObservableObject {
         busy = true
         defer { busy = false }
         do {
+            try data.checkReminderAction(benefit)
             let original = try await bridge.restore(source, title: benefit.archiveTitle ?? benefit.sourceTitle ?? benefit.title,
                 notes: benefit.archiveNotes ?? benefit.details)
             var next = benefit
             next.isCondensed = false
             Self.apply(original, to: &next, cards: data.cards)
             try setBenefit(next)
-            status = "已把完整备注写回提醒事项"
+            announce("已把完整备注写回提醒事项")
         } catch { self.error = error.localizedDescription }
     }
 
@@ -658,6 +742,8 @@ final class CardLibrary: ObservableObject {
     private enum Problem: LocalizedError {
         case unreadable
         case deletedRemotely
+        case staleBenefit
+        case completedLocal
         case sync(String)
         case bankName
         case duplicateBank
@@ -665,6 +751,8 @@ final class CardLibrary: ObservableObject {
             switch self {
             case .unreadable: "本机档案无法读取，无法保存本次更改。"
             case .deletedRemotely: "对应的 Apple 提醒已删除。本机档案保存失败，请重试清理本机记录。"
+            case .staleBenefit: "编辑期间提醒已更新。请保留输入，重新打开最新的权益后再编辑。"
+            case .completedLocal: "这项权益已完成。如需创建待办提醒，请先重新打开这项权益。"
             case .sync(let reason): "权益已存到本机。Apple 提醒事项同步失败。\(reason)"
             case .bankName: "请输入银行名称。"
             case .duplicateBank: "该银行已添加。可在银行页面编辑已有资料。"

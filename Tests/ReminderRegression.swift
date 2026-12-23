@@ -71,4 +71,124 @@ func checkReminderRegression() throws {
         try following.verifyOccurrence(matches: active)
         preconditionFailure("A stale notes edit must not write to the following period.")
     } catch RemindersBridgeError.occurrenceChanged {}
+
+    // A form may stay open while Apple completes or reopens the same item.
+    // A local edit keeps the new state, but never republishes an old snapshot.
+    let before = Library().reconciling([original])
+    var draft = before.benefits[0]
+    draft.details = "从编辑器保留的细则"
+    var finished = original
+    finished.isCompleted = true
+    finished.completionDate = Date(timeIntervalSinceReferenceDate: 810_000_000)
+    let after = before.reconciling([finished])
+    let done = after.benefits[0]
+    let saved = try CardLibrary.checkedBenefitEdit(draft, replacing: done, publish: false)
+    precondition(saved.details == draft.details && saved.detailsEdited && saved.isCompleted)
+    precondition(saved.source == finished && saved.reminderID == finished.id)
+    let reopened = after.reconciling([original])
+    let open = try CardLibrary.checkedBenefitEdit(done, replacing: reopened.benefits[0], publish: false)
+    precondition(!open.isCompleted && open.source == original)
+    func rejects(_ action: () throws -> Void) {
+        do { try action(); preconditionFailure("A stale editor or action must not overwrite a reminder.") }
+        catch {}
+    }
+    rejects { _ = try CardLibrary.checkedBenefitEdit(draft, replacing: done, publish: true) }
+    rejects { _ = try CardLibrary.checkedBenefitEdit(draft, replacing: result, publish: false) }
+    rejects { _ = try CardLibrary.checkedBenefitEdit(draft, replacing: nil, publish: false) }
+    rejects { _ = try CardLibrary.checkedBenefitEdit(draft, replacing: missing.benefits[0], publish: false) }
+    let advanced = before.reconciling([occurrence(original.id, day: 2, repeats: true)])
+    rejects { _ = try CardLibrary.checkedBenefitEdit(draft, replacing: advanced.benefits[0], publish: false) }
+    rejects { try after.checkReminderAction(before.benefits[0]) }
+    rejects { try reopened.checkReminderAction(done) }
+    rejects { try advanced.checkReminderAction(before.benefits[0]) }
+    rejects { try missing.checkReminderAction(missing.benefits[0]) }
+    rejects { try Library().checkReminderAction(done) }
+    try after.checkReminderAction(done)
+    try reopened.checkReminderAction(open)
+    try missing.checkReminderAction(localOnly)
+    let newBenefit = try CardLibrary.checkedBenefitEdit(localOnly, replacing: nil, publish: true)
+    precondition(newBenefit.source == nil && newBenefit.id == localOnly.id)
+    var remoteOnly = localOnly
+    remoteOnly.linked = true
+    rejects { try Library(benefits: [remoteOnly]).checkReminderAction(remoteOnly) }
+    rejects { _ = try CardLibrary.checkedBenefitEdit(remoteOnly, replacing: remoteOnly, publish: true) }
+    var localDone = localOnly
+    localDone.isCompleted = true
+    rejects { _ = try CardLibrary.checkedBenefitEdit(localDone, replacing: localDone, publish: true) }
+}
+
+@MainActor
+private final class FixtureReminderReader: ReminderReading {
+    var access: ReminderAccess = .granted
+    var rows: [ReminderSnapshot] = []
+    var failure = false
+    var reads = 0
+
+    func fetch(refreshStore: Bool) async throws -> [ReminderSnapshot] {
+        precondition(refreshStore)
+        reads += 1
+        guard access == .granted else { throw RemindersBridgeError.noAccess }
+        guard !failure else { throw RemindersBridgeError.fetchFailed }
+        return rows
+    }
+}
+
+@MainActor
+func checkAutomaticReminders(in folder: URL) async throws {
+    let source = FixtureReminderReader()
+    let file = folder.appendingPathComponent("reminder-sync.json")
+    let app = CardLibrary(file: file, reminderReader: source)
+    let link = UUID()
+    func occurrence(_ id: String, _ day: Int, done: Bool) -> ReminderSnapshot {
+        ReminderSnapshot(id: id, title: "示例周提醒", notes: "", url: ReminderLink.url(for: link),
+            dueDateComponents: DateComponents(calendar: Calendar(identifier: .gregorian), year: 2030, month: 3, day: day),
+            isCompleted: done, priority: 0, recurrence: done ? [] : [ReminderRepeat(period: .weekly)], alarms: [])
+    }
+    func refresh() async throws {
+        let before = source.reads
+        app.queueReminderRefresh()
+        app.queueReminderRefresh()
+        for _ in 0..<150 {
+            if source.reads > before && !app.busy { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        precondition(source.reads == before + 1 && !app.busy)
+    }
+
+    source.rows = [occurrence("series", 1, done: false)]
+    app.queueReminderRefresh()
+    precondition(app.reminderState == .inactive && source.reads == 0)
+    await app.importReminders()
+    precondition(app.data.activeImported == 1 && app.data.completeImported == 0)
+    let initial = app.data
+    _ = app.reminderAgenda
+    source.access = .blocked
+    app.queueReminderRefresh()
+    precondition(app.reminderState == .blocked && app.data == initial && source.reads == 1)
+    source.access = .undetermined
+    app.queueReminderRefresh()
+    precondition(app.reminderState == .needsApproval && source.reads == 1)
+    source.access = .granted
+    source.failure = true
+    try await refresh()
+    guard case .failed = app.reminderState else { preconditionFailure("Failed fetch not visible") }
+    precondition(app.data == initial && app.error == nil)
+    // EventKit advances the existing identifier while returning completed
+    // occurrences with new identifiers, including multiple weeks offline.
+    source.failure = false
+    source.rows = [occurrence("week2", 8, done: true), occurrence("series", 15, done: false),
+                   occurrence("week1", 1, done: true)]
+    try await refresh()
+    guard case .checked = app.reminderState else { preconditionFailure("Missing successful read") }
+    precondition(app.data.activeImported == 1 && app.data.completeImported == 2)
+    precondition(app.reminderAgenda.upcoming.map(\.id) == [link])
+    precondition(app.reminderAgenda.upcoming.first?.source == source.rows[1])
+    let first = app.data
+    let projection = try SyncDocument(library: first)
+    precondition(projection.benefits.allSatisfy { $0.linked == true && $0.source == nil })
+    precondition(projection.benefits.filter(\.isCompleted).count == 2)
+    try await refresh()
+    precondition(app.data == first)
+    let fromDisk = try JSONDecoder().decode(Library.self, from: Data(contentsOf: file))
+    precondition(fromDisk == first)
 }

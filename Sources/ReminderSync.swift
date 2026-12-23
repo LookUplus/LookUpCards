@@ -1,5 +1,50 @@
 import Foundation
 
+enum ReminderAccess {
+    case granted, undetermined, blocked
+}
+
+@MainActor
+protocol ReminderReading {
+    var access: ReminderAccess { get }
+    func fetch(refreshStore: Bool) async throws -> [ReminderSnapshot]
+}
+
+// This belongs to this Mac, not to the shared archive. A successful NAS sync
+// says nothing about how recently EventKit returned a usable list.
+enum ReminderSyncState: Equatable {
+    case inactive, waiting, needsApproval, blocked, failed(String), checked(Date)
+
+    var needsAttention: Bool {
+        switch self {
+        case .needsApproval, .blocked, .failed: true
+        default: false
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .inactive: "尚未连接"
+        case .waiting: "等待核对"
+        case .needsApproval: "点击允许访问"
+        case .blocked: "请检查系统权限"
+        case .failed: "读取失败 · 点击重试"
+        case .checked(let date):
+            "已核对 · " + date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .numeric,
+                                       time: .shortened)
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .failed(let message): message
+        case .blocked: RemindersBridgeError.noAccess.localizedDescription
+        case .needsApproval: "允许读取 Apple 提醒事项的 Credit Card 清单后，将继续同步完成状态。"
+        default: "立即核对 Credit Card 清单中的完成状态和提醒日期。"
+        }
+    }
+}
+
 struct ReminderAgenda {
     struct Series {
         let first: Benefit
@@ -93,6 +138,17 @@ private enum ReminderIdentity: Hashable {
 }
 
 extension Library {
+    /// An action targets the exact occurrence and completion state the user saw.
+    /// A remote-only link is not permission to flip a local flag independently.
+    func checkReminderAction(_ displayed: Benefit) throws {
+        guard let current = benefits.first(where: { $0.id == displayed.id }),
+              current.sourceUnavailable != true,
+              current.source != nil || (current.reminderID == nil && current.linked != true) else {
+            throw RemindersBridgeError.itemMissing
+        }
+        guard current == displayed else { throw RemindersBridgeError.occurrenceChanged }
+    }
+
     @MainActor
     func reconciling(_ snapshots: [ReminderSnapshot]) -> Library {
         var next = self

@@ -11,6 +11,7 @@ struct Regression {
         checkReceiptDates()
         try checkSpendRegression()
         try checkReminderRegression()
+        try await checkAutomaticReminders(in: scratch)
         try checkMileageRegression()
         try await checkNAS(in: scratch)
         print("通过：搜索与关联卡片、手机复核表单、消费进度、提醒同步、回本测算、NAS 同步和恢复。")

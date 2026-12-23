@@ -27,6 +27,35 @@ enum Art {
     }
 }
 
+struct SidebarSyncRow: View {
+    let title: String
+    let subtitle: String
+    let icon: String
+    let actionIcon: String
+    let warning: Bool
+    var cool = false
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .medium))
+                .frame(width: 29, height: 29)
+                .background(cool && !warning ? Art.coolWash : Art.wash, in: RoundedRectangle(cornerRadius: 9))
+                .foregroundStyle(cool && !warning ? Art.lavender : Art.warmInk)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.callout.weight(.semibold)).foregroundStyle(Art.ink)
+                Text(subtitle).font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(warning ? Art.warmInk : Art.muted)
+            }
+            .lineLimit(1)
+            Spacer(minLength: 2)
+            Image(systemName: actionIcon).font(.caption).foregroundStyle(Art.muted).frame(width: 14)
+        }
+        .padding(.horizontal, 15).padding(.vertical, 11)
+        .contentShape(Rectangle())
+    }
+}
+
 struct Panel: ViewModifier {
     var radius: CGFloat = 19
     func body(content: Content) -> some View {
@@ -427,13 +456,36 @@ struct Dashboard: View {
                     }
                 }.scrollIndicators(.hidden)
             } else { Spacer() }
-            if !library.status.isEmpty {
-                Label(library.status, systemImage: "checkmark.circle.fill")
-                    .font(.caption).foregroundStyle(Art.jade)
-                    .padding(.horizontal, 14).padding(.bottom, 10)
-                    .fixedSize(horizontal: false, vertical: true)
+            if let notice = library.notice {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: notice.warning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .accessibilityHidden(true)
+                    Text(notice.text)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button { library.notice = nil } label: {
+                        Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
+                            .frame(width: 16, height: 16).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).accessibilityLabel("关闭提示")
+                }
+                .font(.caption)
+                .foregroundStyle(notice.warning ? Art.warmInk : Art.jade)
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .background(notice.warning ? Art.wash : Art.jade.opacity(0.09), in: RoundedRectangle(cornerRadius: 9))
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .task(id: notice.id) {
+                    guard !notice.warning else { return }
+                    try? await Task.sleep(for: .seconds(6))
+                    if !Task.isCancelled && notice.id == library.notice?.id { library.notice = nil }
+                }
             }
             if library.canUseNAS {
+                Rectangle().fill(Art.stroke).frame(height: 1).padding(.horizontal, 15)
+                if library.reminderState != .inactive {
+                    reminderSyncButton
+                    Rectangle().fill(Art.stroke).frame(height: 1).padding(.leading, 53).padding(.trailing, 15)
+                }
                 NASSidebarButton(sync: library.nasSync)
             } else {
                 Label(library.previewMode ? "示例数据" : "本机档案不可用", systemImage: "lock.shield")
@@ -476,6 +528,23 @@ struct Dashboard: View {
         }
         .buttonStyle(.plain).padding(.horizontal, 10)
         .accessibilityValue(selected ? "当前页面" : "")
+    }
+
+    private var reminderSyncButton: some View {
+        let state = library.reminderState
+        let counts = "\(library.data.activeImported) 条待办、\(library.data.completeImported) 条已完成"
+        return Button {
+            Task { await library.importReminders() }
+        } label: {
+            SidebarSyncRow(title: "Apple 提醒事项", subtitle: state.summary,
+                           icon: state.needsAttention ? "exclamationmark.triangle" : "checklist",
+                           actionIcon: "arrow.clockwise", warning: state.needsAttention, cool: true)
+        }
+        .buttonStyle(.plain)
+        .disabled(library.busy)
+        .accessibilityLabel("同步 Apple 提醒事项")
+        .accessibilityValue(state.summary)
+        .help(state.needsAttention ? state.help : "\(state.help)\n上次读取 \(counts)")
     }
 
     private var toolbar: some View {
@@ -1138,8 +1207,12 @@ extension Dashboard {
                     Label("Apple 提醒事项中找不到这一期", systemImage: "link.badge.plus")
                         .foregroundStyle(Art.muted)
                 } else if benefit.source != nil {
-                    Label("完成状态与 Apple 提醒事项联动", systemImage: "arrow.triangle.2.circlepath")
-                        .font(.caption).foregroundStyle(Art.muted)
+                    let state = library.reminderState
+                    Label(state.needsAttention ? "Apple 提醒事项 · \(state.summary)" :
+                          (state == .waiting || state == .inactive ? "正在核对 Apple 提醒事项" : "完成状态与 Apple 提醒事项联动"),
+                          systemImage: state.needsAttention ? "exclamationmark.triangle" : "arrow.triangle.2.circlepath")
+                        .font(.caption).foregroundStyle(state.needsAttention ? Art.warmInk : Art.muted)
+                        .help(state.help)
                 }
                 if benefit.source != nil && benefit.sourceUnavailable != true && !benefit.isCompleted && !library.previewMode {
                     if benefit.isCondensed {

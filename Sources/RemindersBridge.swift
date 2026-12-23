@@ -172,7 +172,7 @@ enum RemindersBridgeError: LocalizedError {
 }
 
 @MainActor
-final class RemindersBridge {
+final class RemindersBridge: ReminderReading {
     static let listName = "Credit Card"
     static let changeNotification = Notification.Name.EKEventStoreChanged
     private let store = EKEventStore()
@@ -185,9 +185,15 @@ final class RemindersBridge {
         self.createListIfMissing = createListIfMissing
     }
 
-    var hasAccess: Bool {
-        EKEventStore.authorizationStatus(for: .reminder) == .fullAccess
+    var access: ReminderAccess {
+        switch EKEventStore.authorizationStatus(for: .reminder) {
+        case .fullAccess: .granted
+        case .notDetermined: .undetermined
+        default: .blocked
+        }
     }
+
+    var hasAccess: Bool { access == .granted }
 
     func fetch(refreshStore: Bool = false) async throws -> [ReminderSnapshot] {
         try await authorize()

@@ -148,7 +148,7 @@ struct AgentBatchEditor: View {
     private func save(_ plan: AgentBatchPlan) {
         do {
             try library.commit(plan.apply(to: library.data))
-            library.status = "已保存 \(plan.rows.count) 项资料"
+            library.announce("已保存 \(plan.rows.count) 项资料")
             dismiss()
         } catch let failure {
             self.plan = nil
