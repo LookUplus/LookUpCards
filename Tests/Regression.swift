@@ -3,7 +3,7 @@ import Foundation
 @main
 struct Regression {
     @MainActor
-    static func main() throws {
+    static func main() async throws {
         let scratch = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         try checkLibrary(at: scratch.appendingPathComponent("test-library.json"))
         try checkAlternativeTargets()
@@ -12,7 +12,8 @@ struct Regression {
         try checkSpendRegression()
         try checkReminderRegression()
         try checkMileageRegression()
-        print("通过：搜索与关联卡片、手机复核表单、消费进度、提醒同步、回本测算。")
+        try await checkNAS(in: scratch)
+        print("通过：搜索与关联卡片、手机复核表单、消费进度、提醒同步、回本测算、NAS 同步和恢复。")
     }
 
     static func checkReceiptDates() {

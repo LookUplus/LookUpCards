@@ -222,9 +222,11 @@ struct LookUpCardsApp: App {
                 .task {
                     library.startReminderSync()
                     library.receiptInbox.resume()
+                    if library.canUseNAS { library.nasSync.start() }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     library.queueReminderRefresh()
+                    if library.canUseNAS { library.nasSync.poll(force: true) }
                 }
         }
         .defaultSize(width: 1220, height: 790)
@@ -431,11 +433,12 @@ struct Dashboard: View {
                     .padding(.horizontal, 14).padding(.bottom, 10)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            HStack(spacing: 7) {
-                Image(systemName: "lock.shield").foregroundStyle(Art.warmInk)
-                Text(library.previewMode ? "示例数据" : "本机档案 · 卡号存钥匙串").foregroundStyle(Art.muted)
+            if library.canUseNAS {
+                NASSidebarButton(sync: library.nasSync)
+            } else {
+                Label(library.previewMode ? "示例数据" : "本机档案不可用", systemImage: "lock.shield")
+                    .font(.caption).foregroundStyle(Art.muted).padding(14)
             }
-            .font(.system(size: 10, weight: .medium)).padding(14)
         }
         .frame(width: 201)
         .background(Art.sidebar)

@@ -1,0 +1,8 @@
+#!/bin/bash
+set -eu
+umask 077
+if ! [[ "$wizard_owner_uid" =~ ^[1-9][0-9]{0,9}$ ]]; then
+    echo "请在安装向导中输入本人的飞牛用户 UID。" > "$TRIM_TEMP_LOGFILE"
+    exit 1
+fi
+printf '%s\n' "$wizard_owner_uid" > "$TRIM_PKGETC/owner"

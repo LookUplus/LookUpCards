@@ -44,6 +44,9 @@ final class CardLibrary: ObservableObject {
     private let bridge: RemindersBridge
     let previewMode: Bool
     private var loadFailed = false
+    var canUseNAS: Bool { !previewMode && !loadFailed }
+    lazy var nasSync = NASSync(library: self, archive: NASArchive(
+        folder: file.deletingLastPathComponent().appendingPathComponent("NAS Backups", isDirectory: true)))
     private var reminderChanges: AnyCancellable?
     private var reminderRefresh: Task<Void, Never>?
     private var reminderRefreshPending = false
@@ -100,10 +103,28 @@ final class CardLibrary: ObservableObject {
                                                     attributes: [.posixPermissions: 0o700])
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
-            try encoder.encode(next).write(to: file, options: .atomic)
+            // Stage in the same directory so the published file is always a complete, private copy.
+            let staging = file.deletingLastPathComponent().appendingPathComponent(".cards-\(UUID().uuidString).tmp")
+            defer { try? FileManager.default.removeItem(at: staging) }
+            guard FileManager.default.createFile(atPath: staging.path, contents: nil,
+                                                 attributes: [.posixPermissions: 0o600]) else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            try encoder.encode(next).write(to: staging)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: staging.path)
+            guard rename(staging.path, file.path) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
         }
         data = next
         queueNoteUpdates()
+    }
+
+    func receiveFromNAS(_ next: Library) throws {
+        guard canUseNAS, !busy else { throw NASFailure.unavailable }
+        let spendingChanged = data.spending != next.spending
+        try commit(next)
+        if spendingChanged { queueMonthlyReviewSync() }
     }
 
     func startReminderSync() {

@@ -1,0 +1,12 @@
+[
+  {
+    "stepTitle": "限制访问范围",
+    "items": [{
+      "type": "text", "field": "wizard_owner_uid", "label": "允许访问的飞牛用户 UID（数字）",
+      "rules": [
+        {"required": true, "message": "请指定本人用户编号"},
+        {"pattern": "^[1-9][0-9]{0,9}$", "message": "请输入有效的用户编号"}
+      ]
+    }]
+  }
+]

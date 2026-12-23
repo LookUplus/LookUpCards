@@ -199,6 +199,8 @@ struct Benefit: Identifiable, Codable, Equatable {
     var renewal: RenewalReview?
     var spendingRule: BenefitSpendingRule?
     var sourceUnavailable: Bool?
+    // A link on another device is a status indicator only, never an EventKit identifier.
+    var linked: Bool?
 
     var shortTitle: String {
         let clean = (reminderTitle ?? title).trimmingCharacters(in: .whitespacesAndNewlines)

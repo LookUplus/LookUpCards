@@ -1,0 +1,14 @@
+{
+  ".url": {
+    "lookupcards.Application": {
+      "title": "LookUp Cards",
+      "icon": "images/icon_{0}.png",
+      "type": "url",
+      "protocol": "",
+      "gatewayPrefix": "/app/lookupcards",
+      "gatewaySocket": "app.sock",
+      "url": "/app/lookupcards/",
+      "allUsers": false
+    }
+  }
+}

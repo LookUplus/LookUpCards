@@ -1,0 +1,11 @@
+{
+  "name":"LookUp Cards",
+  "short_name":"LookUp Cards",
+  "lang":"zh-Hans",
+  "start_url":"/app/lookupcards/",
+  "scope":"/app/lookupcards/",
+  "display":"standalone",
+  "background_color":"#1d202d",
+  "theme_color":"#1d202d",
+  "icons":[{"src":"./icon.png","sizes":"512x512","type":"image/png"}]
+}

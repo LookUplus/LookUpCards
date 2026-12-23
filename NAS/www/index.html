@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#f3f1f6" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#1d202d" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="LookUp Cards">
+  <title>LookUp Cards</title>
+  <link rel="manifest" href="/app/lookupcards/manifest.webmanifest" crossorigin="use-credentials">
+  <link rel="icon" href="/app/lookupcards/icon.png">
+  <link rel="apple-touch-icon" href="/app/lookupcards/icon.png">
+  <link rel="stylesheet" href="/app/lookupcards/style.css">
+  <script type="module" src="/app/lookupcards/app.js"></script>
+</head>
+<body>
+  <div id="scroll">
+    <header>
+      <div class="brand"><img src="/app/lookupcards/icon.png" width="33" height="33" alt="">LookUp Cards</div>
+      <button id="sync" type="button" aria-label="从 NAS 刷新">连接中</button>
+    </header>
+    <div role="alert" id="alert" hidden></div>
+    <main>
+      <section id="page" aria-labelledby="heading" hidden>
+        <div class="bar">
+          <h1 id="heading"></h1>
+          <button id="add" class="primary" type="button"></button>
+        </div>
+        <div id="tools"></div>
+        <label class="search"><span id="lens"></span><input id="query" type="search" autocomplete="off" aria-label="搜索" maxlength="120"></label>
+        <div id="rows"></div>
+      </section>
+      <div id="loading" class="empty" role="status">正在读取 NAS 上的档案…</div>
+      <noscript>请允许 JavaScript 后重新打开。</noscript>
+    </main>
+  </div>
+  <nav aria-label="切换栏目" hidden></nav>
+  <dialog aria-labelledby="editor-title">
+    <form id="editor" autocomplete="off" method="dialog">
+      <div class="bar">
+        <button type="button" id="cancel">取消</button>
+        <h2 id="editor-title"></h2>
+        <button type="submit" id="save" class="primary">保存</button>
+      </div>
+      <div id="content"></div>
+      <div id="error" role="alert" hidden></div>
+    </form>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

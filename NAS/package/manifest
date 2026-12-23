@@ -1,0 +1,11 @@
+appname               = lookupcards
+version               = 1.0.1
+display_name          = LookUp Cards
+desc                  = 银行卡、权益与消费记录，支持移动浏览器和 Mac 双向同步。仅限安装时指定的飞牛用户。
+platform              = x86
+source                = thirdparty
+maintainer            = LookUp Cards
+desktop_uidir         = ui
+desktop_applaunchname = lookupcards.Application
+os_min_version        = 1.1.3100
+ctl_stop              = true

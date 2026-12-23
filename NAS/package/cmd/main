@@ -1,0 +1,49 @@
+#!/bin/bash
+set -eu
+umask 077
+script="$TRIM_APPDEST/lookupcardsd"
+sock="$TRIM_APPDEST/app.sock"
+pidfile="$TRIM_PKGVAR/lookupcards.pid"
+
+running() {
+    [[ -r "$pidfile" ]] || return 1
+    pid=$(cat "$pidfile")
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null &&
+        grep -Fzxq -- "$script" "/proc/$pid/cmdline" 2>/dev/null
+}
+case "$1" in
+    status) running && [[ -S "$sock" ]] && exit 0 || exit 3 ;;
+    start)
+        if running; then exit 0; fi
+        if ! [[ -f "$TRIM_PKGETC/owner" && -x "$script" ]]; then
+            echo '请检查用户 UID 和银行卡同步服务程序权限。' > "$TRIM_TEMP_LOGFILE"
+            exit 1
+        fi
+        owner=$(cat "$TRIM_PKGETC/owner")
+        [[ "$owner" =~ ^[1-9][0-9]{0,9}$ ]] || exit 1
+        if [[ -S "$sock" ]]; then rm -f -- "$sock"; fi
+        cd "$TRIM_APPDEST"
+        env -i LOOKUPCARDS_DATA="$TRIM_PKGVAR" LOOKUPCARDS_OWNER="$owner" "$script" </dev/null >/dev/null 2>&1 &
+        pid=$!
+        echo "$pid" > "$pidfile"
+        for i in {1..150}; do
+            if [[ -S "$sock" ]] && running; then exit 0; fi
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 0.1
+        done
+        if running; then kill -TERM "$pid"; fi
+        echo '无法启动银行卡同步服务。请检查应用目录权限。' > "$TRIM_TEMP_LOGFILE"
+        exit 1 ;;
+    stop)
+        if running; then
+            kill -TERM "$pid"
+            for i in {1..150}; do
+                if ! running; then break; fi
+                sleep 0.1
+            done
+            if running; then exit 1; fi
+        fi
+        rm -f -- "$pidfile"
+        if [[ -S "$sock" ]]; then rm -f -- "$sock"; fi ;;
+    *) exit 1 ;;
+esac
