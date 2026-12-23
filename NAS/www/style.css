@@ -192,3 +192,11 @@ details .contents {display:grid; gap:15px}
 }
 #cancel {border-radius:20px}
 input::placeholder,textarea::placeholder {color:var(--muted); opacity:.85}
+#protection {
+  margin-bottom:18px; padding:14px 16px; border:1px solid var(--line); border-radius:18px;
+  background:var(--surface); font-size:.9rem; display:flex; align-items:baseline; flex-wrap:wrap; gap:7px;
+}
+#worker-state {margin-left:auto; font-size:.83rem; font-weight:600; color:var(--warm)}
+#worker-state[data-ready] {color:var(--jade)}
+#protection p {flex-basis:100%; font-size:.84rem; color:var(--muted)}
+#session-recovery {padding-block:var(--top) var(--bottom)}

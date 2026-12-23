@@ -13,13 +13,41 @@ const browser=process.env.LOOKUP_CHROME||'/Applications/Google Chrome.app/Conten
 accessSync(browser, constants.X_OK);
 let origin, doc=null, revision=0, outage=false, auth=true, loseReply=false;
 let image, missingArtRequests=0, artVersion=0, indexed=[];
+let homes=0, posts=0, probes=0, autoLogin=false, deny=false, gatewayDown=false, bare204=false;
 const server=createServer(async(req,res)=>{
   if ('http://'+req.headers.host!==origin) return res.writeHead(403).end();
   const path=new URL(req.url,origin);
   const file=path.pathname.replace(/^\/app\/lookupcards\//,'')||'index.html';
   res.setHeader('Cache-Control','private, no-store');
-  res.setHeader('Content-Security-Policy',"default-src 'none'; connect-src 'self'; style-src 'self'; script-src 'self'; manifest-src 'self'; img-src 'self'; form-action 'none'; base-uri 'none'");
-  if (!auth) return res.end('invalid token');
+  res.setHeader('Content-Security-Policy',"default-src 'none'; connect-src 'self'; style-src 'self'; script-src 'self'; worker-src 'self'; frame-src 'self'; manifest-src 'self'; img-src 'self' data:; frame-ancestors 'self'; form-action 'none'; base-uri 'none'");
+  res.setHeader('Referrer-Policy','same-origin');
+  if (req.method==='POST') posts++;
+  // The simulated fnOS homepage owns authentication. It never receives a real
+  // cookie, NAS address, or app data. The app can only verify a session via GET.
+  if (path.pathname==='/') {
+    homes++;
+    res.setHeader('Content-Type','text/html');
+    return res.end(autoLogin?'<script src="/renew-fixture.js"></script>':'<p>测试登录页</p>');
+  }
+  if (path.pathname==='/renew-fixture.js') {
+    return res.writeHead(200,{'Content-Type':'text/javascript'}).end('fetch("/renew-fixture")');
+  }
+  if (path.pathname==='/renew-fixture') {
+    if (autoLogin) auth=true;
+    return res.end('ok');
+  }
+  if (file==='api/session') {
+    probes++;
+    assert.equal(req.method,'GET');
+    assert.equal(req.headers['x-lookupcards-client'],'web');
+  }
+  if (gatewayDown) return res.writeHead(503).end();
+  if (deny) return res.writeHead(403).end();
+  if (!auth) return res.writeHead(200,{'Content-Type':'text/plain'}).end('invalid token');
+  if (file==='api/session') {
+    if (!bare204) res.setHeader('X-LookUpCards-Session','active');
+    return res.writeHead(204).end();
+  }
   if (file==='api/artwork') {
     assert.equal(req.headers['x-lookupcards-client'],'web');
     res.setHeader('Content-Type','application/json');
@@ -95,9 +123,13 @@ async function js(expression) {
   if (response.exceptionDetails) throw Error(response.exceptionDetails.exception.description);
   return response.result.value;
 }
-async function until(predicate) {
-  for (let i = 0; i < 120; i++) {
-    if (await js(predicate)) return;
+async function until(predicate, attempts=120) {
+  for (let i = 0; i < attempts; i++) {
+    try {
+      if (await js(predicate)) return;
+    } catch (error) {
+      if (!/Execution context was destroyed|Cannot find context with specified id|Inspected target navigated/.test(error.message)) throw error;
+    }
     await wait(50);
   }
   throw new Error('Timed out waiting for ' + predicate);
@@ -117,7 +149,7 @@ async function enter(key, value) {
 }
 async function save() {
   await click('#save');
-  await until('!document.querySelector("dialog").open');
+  await until('!document.querySelector("#editor").closest("dialog").open');
 }
 async function layout(label) {
   const [width, page, sheet, sheetWidth]=await js('[innerWidth,document.documentElement.scrollWidth,document.querySelector("dialog").scrollWidth,document.querySelector("dialog").clientWidth]');
@@ -291,7 +323,141 @@ async function checkArtwork() {
   assert.equal(await js('getComputedStyle(document.querySelector(".unionpay")).visibility'),'visible');
 }
 
-const timer = setTimeout(() => chrome.kill(), 65000);
+async function recoveryChecks() {
+  const restored=()=>until('document.querySelector("#page")?.hidden===false && !document.querySelector("#nas-login") && document.querySelector("#sync")?.innerText.includes("已连接")');
+  const title=text=>until(`document.querySelector("#recovery-title")?.innerText.includes(${JSON.stringify(text)})`,240);
+  const newLaunch=async suffix=>{
+    // No previous app page can assist this navigation; the installed worker
+    // must supply a safe login UI even when every app asset is inaccessible.
+    const target=await cdp('Target.createTarget',{url:'about:blank'});
+    sessionId=(await cdp('Target.attachToTarget',{...target,flatten:true})).sessionId;
+    await cdp('Page.enable');
+    await cdp('Runtime.enable');
+    await viewport(390);
+    await cdp('Page.navigate',{url:origin+'/app/lookupcards/'+suffix});
+    await until('!!document.querySelector("#recovery-title") && !document.querySelector("#page")');
+    assert.doesNotMatch(await js('document.body.innerText'),/invalid token|示例商户|示例旅行白金卡/i);
+    assert.equal(await js('!!navigator.serviceWorker?.controller'),true);
+  };
+  await viewport(390);
+  await until('!!navigator.serviceWorker?.controller && document.querySelector("#worker-state")?.textContent.includes("已启用")');
+  assert.equal(await js('navigator.serviceWorker.getRegistration().then(r=>r.scope)'),origin+'/app/lookupcards/');
+  await restored();
+
+  // A failed submission must not be replayed silently after signing in.
+  await click('[data-tab=ledger]');
+  await click('#add');
+  await enter('amount','28.99');
+  await enter('recipient','仅在内存中保留的草稿');
+  const beforePosts=posts, beforeRevision=revision;
+  auth=false;
+  await click('#save');
+  await until('!!document.querySelector(".recovery")');
+  assert.equal(await js('document.querySelector("#page").hidden && document.querySelector("nav").hidden && !document.querySelector("#editor").closest("dialog").open'),true);
+  assert.equal(await js('document.querySelector(".write-warning").hidden'),false);
+  assert.doesNotMatch(await js('document.body.innerText'),/invalid token|仅在内存中保留的草稿|示例商户/);
+  await click('#sign-in');
+  await until('document.querySelector("#nas-login")?.open && !!document.querySelector("#nas-login iframe")');
+  assert.equal(await js('document.querySelector("#nas-login iframe").src'),origin+'/');
+  await click('#exit-login');
+  await title('请先登录飞牛');
+  assert.equal(await js('!!document.querySelector("#nas-login iframe")'),false);
+  assert.equal(await js('document.querySelector("#page").hidden'),true);
+  await screenshot('recover-draft');
+  await click('#sign-in');
+  await until('document.querySelector("#nas-login")?.open');
+  const beforeProbe=probes;
+  auth=true;
+  await click('#check-login');
+  await until('document.querySelector("#editor")?.closest("dialog").open && !document.querySelector("#nas-login")');
+  assert(probes>beforeProbe,'login must be checked against api/session');
+  assert.equal(await js('document.querySelector("[name=recipient]").value'),'仅在内存中保留的草稿');
+  assert.equal(await js('document.querySelector("[name=amount]").value'),'28.99');
+  assert.match(await js('document.querySelector("#error").innerText'),/核对/);
+  assert.equal(posts,beforePosts+1);
+  assert.equal(revision,beforeRevision);
+  await screenshot('restored-draft');
+  await save();
+  assert.equal(posts,beforePosts+2);
+  assert.equal(revision,beforeRevision+1);
+  assert.equal(doc.spending.entries.filter(r=>r.recipient==='仅在内存中保留的草稿').length,1);
+  console.log('PASS · login cancelled and retried, draft restored, no POST replay');
+
+  const savedPosts=posts;
+  const beforeCold=homes;
+  auth=false;
+  autoLogin=true;
+  await newLaunch('?launch');
+  await restored();
+  assert.equal(homes,beforeCold+1);
+  assert.equal(await js('location.pathname+location.search'),'/app/lookupcards/');
+  assert.match(await js('document.querySelector("#rows").innerText'),/仅在内存中保留的草稿/);
+
+  // A return to the foreground should re-read the archive after renewal.
+  auth=false;
+  await js('document.dispatchEvent(new Event("visibilitychange"))');
+  await title('正在恢复连接');
+  await restored();
+  assert.equal(homes,beforeCold+2);
+
+  // A bare 204 without the app-specific response header is not proof of
+  // authorization. Do not restore the profile until the real marker arrives.
+  autoLogin=false;
+  auth=false;
+  await click('#sync');
+  await until('!!document.querySelector("#nas-login iframe")');
+  await click('#sign-in');
+  await click('#exit-login');
+  await title('请先登录飞牛');
+  assert.equal(await js('document.querySelector("#page").hidden'),true);
+  auth=true; bare204=true;
+  await click('#recheck');
+  await title('暂时连不上 NAS');
+  assert.equal(await js('document.querySelector("#page").hidden'),true);
+  bare204=false;
+  await click('#recheck');
+  await restored();
+  console.log('PASS · cold HTTP 200 invalid token, silent renewal, foreground expiry and session marker');
+
+  deny=true;
+  const beforeDenied=homes;
+  await newLaunch('index.html');
+  await title('没有访问权限');
+  assert.equal(homes,beforeDenied,'403 may not attempt silent login');
+  assert.equal(await js('!!document.querySelector("iframe")'),false);
+  await screenshot('recover-denied');
+  deny=false;
+  await click('#recheck');
+  await restored();
+
+  auth=false;
+  await newLaunch('');
+  await title('请先登录飞牛');
+  assert.equal(homes,beforeDenied+1);
+  assert.equal(await js('!!document.querySelector("iframe")'),false);
+  for (const width of [320,390,820]) {
+    await viewport(width,width===820);
+    assert.equal(await js('document.documentElement.scrollWidth'),width);
+  }
+  await screenshot('recover-login');
+  auth=true;
+  await js('window.dispatchEvent(new PageTransitionEvent("pageshow",{persisted:true}))');
+  await restored();
+  gatewayDown=true;
+  await newLaunch('');
+  await title('暂时连不上 NAS');
+  assert.equal(homes,beforeDenied+1);
+  gatewayDown=false;
+  await click('#recheck');
+  await restored();
+  assert.equal(posts,savedPosts);
+  assert.deepEqual(await js('caches.keys()'),[]);
+  assert.equal(await js('localStorage.length'),0);
+  assert.equal(await js('Object.values(sessionStorage).every(s=>/^\\d+$/.test(s))'),true);
+  console.log('PASS · worker denied/offline paths, retry, cold login timeout, resume and no cached records');
+}
+
+const timer = setTimeout(() => chrome.kill(), 100000);
 try {
   const target = await cdp('Target.createTarget',{url:'about:blank'});
   sessionId = (await cdp('Target.attachToTarget',{...target,flatten:true})).sessionId;
@@ -422,10 +588,7 @@ try {
   assert.equal(doc.benefits[0].details,'核对后编辑');
   assert.equal(doc.bankProfiles[0].notes,'不应丢失');
   await navigationChecks();
-  auth=false;
-  await click('#sync');
-  await until('document.querySelector("#page").hidden');
-  assert.match(await js('document.body.innerText'),/登录已过期/);
+  await recoveryChecks();
   assert.deepEqual(errors,[]);
   console.log('PASS · cards, artwork and fallbacks, ledger, benefits, protected suffix and Apple links, revision conflicts, retry, auth, narrow layouts, light/dark, long lists, bottom tabs, keyboard resize, rotation, asymmetric insets and page resume.');
 } catch(error) {

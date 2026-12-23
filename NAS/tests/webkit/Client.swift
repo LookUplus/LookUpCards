@@ -30,6 +30,7 @@ struct Integration {
         let others = (1...41).map { Card(name: "示例卡 \($0)", bank: "兴业银行", network: $0 % 2 == 0 ? "mc" : "unionpay") }
         let library = Library(cards: [card] + others, benefits: [benefit])
         let document = try SyncDocument(library: library)
+        try await bridge.verifyAccess()
         guard try await bridge.read(after: nil)?.revision == 0 else { throw Failure.mismatch("initial revision") }
         let created = try await bridge.write(NASUpload(revision: 0, document: document))
         guard created.document == document, try await bridge.read(after: created.revision) == nil else {
@@ -42,6 +43,14 @@ struct Integration {
             throw Failure.mismatch("encode preview")
         }
         try await bridge.uploadArtwork([card.id.uuidString: image], revision: created.revision)
+        // The loopback service expires only the Mac session after accepting its thumbnail.
+        do {
+            _ = try await bridge.read(after: created.revision)
+            throw Failure.mismatch("expected an expired Mac session")
+        } catch NASFailure.login {}
+        try await bridge.recoverLogin()
+        try await bridge.verifyAccess()
+        print("PASS Mac restored fnOS access without a new profile write")
         guard try await bridge.read(after: created.revision) == nil else {
             throw Failure.mismatch("preview changed profile revision")
         }
@@ -92,6 +101,14 @@ struct Integration {
             }
         }
         print("PASS WebKit long-list dock across resize and scroll")
+        _ = try await page.evaluateJavaScript("""
+            fetch('/fixture/expire-mobile').then(resp => {
+                if (resp.ok) document.querySelector('#sync').click()
+            }); void 0
+            """)
+        try await wait("document.querySelector('#session-recovery .recovery') && document.querySelector('#page').hidden")
+        try await wait("document.querySelector('#session-recovery').hidden && !document.querySelector('#page').hidden && document.querySelectorAll('.card').length===42")
+        print("PASS mobile WebKit reconnected to the same profile")
         _ = try await page.evaluateJavaScript("""
             document.querySelector('[data-tab=ledger]').click();
             document.querySelector('#add').click();

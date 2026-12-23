@@ -208,3 +208,89 @@ func TestConcurrentEdits(t *testing.T) {
 		t.Fatal("concurrent commits", success)
 	}
 }
+
+// Use a store without a profile. Neither an available snapshot nor an API
+// revision should be necessary to prove that the owner has an active session.
+func TestSession(t *testing.T) {
+	a := &api{s: &store{owner: "1001"}}
+	for _, tc := range []struct {
+		verb, client, uid string
+		change            map[string][]string
+		status            int
+	}{
+		{"GET", "web", "1001", nil, 204},
+		{"GET", "macos", "1001", nil, 204},
+		{"GET", "macos", "1001", map[string][]string{"Sec-Fetch-Site": {"same-origin"}}, 204},
+		{"GET", "web", "", nil, 403},
+		{"GET", "macos", "1002", nil, 403},
+		{"GET", "other", "1001", nil, 403},
+		{"GET", "", "1001", nil, 403},
+		{"GET", "web", "1001", map[string][]string{"X-Trim-Userid": {"1001", "1001"}}, 403},
+		{"GET", "web", "1001", map[string][]string{"X-LookUpCards-Client": {"web", "macos"}}, 403},
+		{"GET", "web", "1001", map[string][]string{"Sec-Fetch-Site": {"cross-site"}}, 403},
+		{"GET", "web", "1001", map[string][]string{"Origin": {"null"}}, 403},
+		{"POST", "web", "1001", nil, 405},
+		{"POST", "macos", "1001", nil, 405},
+		{"HEAD", "macos", "1001", nil, 405},
+	} {
+		for _, path := range []string{"/api/session", mount + "/api/session"} {
+			req := httptest.NewRequest(tc.verb, path, nil)
+			if tc.client != "" {
+				req.Header.Set("X-LookUpCards-Client", tc.client)
+			}
+			if tc.uid != "" {
+				req.Header.Set("X-Trim-Userid", tc.uid)
+			}
+			for key, values := range tc.change {
+				req.Header.Del(key)
+				for _, value := range values {
+					req.Header.Add(key, value)
+				}
+			}
+			w := httptest.NewRecorder()
+			a.ServeHTTP(w, req)
+			if w.Code != tc.status || w.Header().Get("Cache-Control") != "private, no-store" || w.Header().Get("Access-Control-Allow-Origin") != "" {
+				t.Fatalf("%s %+v returned %d", path, tc, w.Code)
+			}
+			marker := w.Header().Get("X-LookUpCards-Session")
+			if tc.status == 204 {
+				if marker != "active" || w.Body.Len() != 0 {
+					t.Fatal("session probe should only return the active header")
+				}
+			} else if marker != "" {
+				t.Fatal("failed probe returned an active header")
+			}
+		}
+	}
+}
+
+func TestRecoveryAssets(t *testing.T) {
+	a := service(t)
+	for _, name := range []string{"sw.js", "recovery.js"} {
+		for _, uid := range []string{"1001", "1002"} {
+			req := httptest.NewRequest("GET", mount+"/"+name, nil)
+			req.Header.Set("X-Trim-Userid", uid)
+			w := httptest.NewRecorder()
+			a.ServeHTTP(w, req)
+			if uid != "1001" {
+				if w.Code != 403 {
+					t.Fatal("recovery assets require the profile owner")
+				}
+				continue
+			}
+			if w.Code != 200 || w.Body.Len() == 0 || w.Header().Get("Content-Type") != "text/javascript; charset=utf-8" || w.Header().Get("Cache-Control") != "private, no-store" || w.Header().Get("Service-Worker-Allowed") != "" {
+				t.Fatal("unexpected recovery asset response", name)
+			}
+		}
+	}
+	req := httptest.NewRequest("GET", mount+"/", nil)
+	req.Header.Set("X-Trim-Userid", "1001")
+	w := httptest.NewRecorder()
+	a.ServeHTTP(w, req)
+	policy := w.Header().Get("Content-Security-Policy")
+	for _, want := range []string{"default-src 'none';", "frame-src 'self';", "frame-ancestors 'self';", "script-src 'self';", "worker-src 'self';", "connect-src 'self';", "form-action 'none';"} {
+		if !strings.Contains(policy, want) {
+			t.Fatalf("missing CSP directive %s", want)
+		}
+	}
+}

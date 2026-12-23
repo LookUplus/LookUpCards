@@ -22,7 +22,7 @@ cp -R package "$stage"
 mkdir -p "$stage/app/www/BankMarks" "$stage/app/www/NetworkMarks"
 cp ../Resources/NetworkMarks/*.svg "$stage/app/www/NetworkMarks/"
 cp ../Resources/BankMarks/*.png "$stage/app/www/BankMarks/"
-cp www/{index.html,style.css,app.js,manifest.webmanifest} "$stage/app/www/"
+cp www/{index.html,style.css,app.js,recovery.js,sw.js,manifest.webmanifest} "$stage/app/www/"
 chmod 755 "$stage"/cmd/*
 (cd gateway &&
     go test -count=1 . &&

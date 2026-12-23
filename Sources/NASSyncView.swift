@@ -44,6 +44,7 @@ struct NASSidebarButton: View {
 
     private var detail: String {
         guard sync.account != nil else { return "仅本机 · 卡号存钥匙串" }
+        if sync.recoveringLogin { return sync.status }
         if sync.issue == nil, sync.conflict == nil, !sync.pending, let time = sync.account?.lastSync {
             return "已同步 · \(time.formatted(date: .omitted, time: .shortened))"
         }
@@ -126,8 +127,9 @@ struct NASSyncView: View {
         .frame(width: 530, height: 556)
         .onAppear { sync.panelVisible = true }
         .onDisappear { sync.panelVisible = false }
-        .sheet(item: $login) { signIn in
-            SignInView(session: signIn, reconnect: sync.account != nil) {
+        .sheet(item: $login, onDismiss: { sync.loginWindowOpen = false }) { signIn in
+            SignInView(session: signIn) {
+                guard login?.bridge === signIn.bridge else { return }
                 login = nil
                 sync.connect(to: signIn.bridge.address, storeID: signIn.id, using: signIn.bridge)
             }
@@ -187,7 +189,7 @@ struct NASSyncView: View {
                         .buttonStyle(.borderedProminent).tint(Art.coral).foregroundStyle(Art.graphite)
                 }
                 if sync.issue != nil {
-                    Button("重新登录…") { login = SignIn(address, id: sync.account?.storeID) }
+                    Button("重新登录…") { openLogin(address, id: sync.account?.storeID) }
                         .buttonStyle(.bordered)
                 }
                 if sync.busy { ProgressView().controlSize(.small) }
@@ -271,7 +273,13 @@ struct NASSyncView: View {
     }
 
     private func connect() {
-        if let address = NASAddress(target) { login = SignIn(address) }
+        if let address = NASAddress(target) { openLogin(address) }
+    }
+
+    private func openLogin(_ address: NASAddress, id: UUID? = nil) {
+        guard !sync.busy, login == nil else { return }
+        sync.loginWindowOpen = true
+        login = SignIn(address, id: id)
     }
 
     private func note(_ text: String) -> some View {
@@ -303,11 +311,13 @@ struct NASSyncView: View {
 @MainActor
 private struct SignIn: Identifiable {
     let id: UUID
+    let reconnect: Bool
     let bridge: NASWebBridge
     let page: WKWebView
 
     init(_ address: NASAddress, id: UUID? = nil) {
         self.id = id ?? UUID()
+        reconnect = id != nil
         bridge = NASWebBridge(address: address, storeID: self.id)
         page = bridge.loginPage()
     }
@@ -315,9 +325,51 @@ private struct SignIn: Identifiable {
 
 private struct SignInView: View {
     let session: SignIn
-    let reconnect: Bool
     let complete: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var finished = false
+    @State private var verifying = false
+    @State private var notice: String?
+
+    private func finish(_ connect: Bool) {
+        guard !finished else { return }
+        finished = true
+        session.page.stopLoading()
+        session.bridge.cancel(clearWebsiteData: !connect && !session.reconnect)
+        if connect { complete() } else { dismiss() }
+    }
+
+    private func verify(manual: Bool) async {
+        guard !finished, !verifying, !Task.isCancelled else { return }
+        verifying = true
+        defer { verifying = false }
+        do {
+            try await session.bridge.verifyAccess()
+            guard !Task.isCancelled else { return }
+            finish(true)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !finished, !Task.isCancelled else { return }
+            let reason = error as? NASFailure ?? .unavailable
+            if manual || reason != .login {
+                notice = reason == .unavailable ? "暂时无法连接 NAS，请检查网络后重试。" : reason.message
+            }
+        }
+    }
+
+    private func monitorLogin() async {
+        // First connection requires an explicit click after the disclosure, even when
+        // WebKit already has a valid session. Only a reconnect can auto-complete.
+        guard session.reconnect else { return }
+        let deadline = Date().addingTimeInterval(120)
+        while Date() < deadline {
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard !finished else { return }
+            await verify(manual: false)
+        }
+        if !finished { notice = "登录后请点「已登录，继续同步」。" }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -327,23 +379,23 @@ private struct SignInView: View {
                     .foregroundStyle(Art.ink)
                 Spacer()
                 Button("重新加载") { session.page.reload() }.buttonStyle(.bordered)
-                Button("取消") {
-                    session.page.stopLoading()
-                    if !reconnect { session.bridge.cancel(clearWebsiteData: true) }
-                    dismiss()
-                }.buttonStyle(.bordered)
+                Button("取消") { finish(false) }.buttonStyle(.bordered)
             }
             LoginPage(view: session.page)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
-            Text("请在上方登录你的飞牛账号，核对 NAS 地址。启用后，卡片资料与尾号、权益、流水、备注和测算将同步至该 NAS。卡面仅同步匹配的内置图片，完整卡号保留在本机钥匙串。")
+            Text(session.reconnect
+                 ? "请登录原来的飞牛账号。确认有权访问 LookUp Cards 后，窗口会自动关闭并继续同步。"
+                 : "请在上方登录你的飞牛账号，核对 NAS 地址。启用后，卡片资料与尾号、权益、流水、备注和测算将同步至该 NAS。卡面仅同步匹配的内置图片，完整卡号保留在本机钥匙串。")
                 .font(.callout).foregroundStyle(Art.muted)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack {
+            HStack(spacing: 10) {
+                if verifying { ProgressView().controlSize(.small).accessibilityLabel("检查访问权限") }
+                if let notice { Text(notice).font(.callout).foregroundStyle(Art.warmInk) }
                 Spacer()
-                Button(reconnect ? "已登录，继续同步" : "已登录，启用同步") {
-                    session.page.stopLoading()
-                    complete()
+                Button(session.reconnect ? "已登录，继续同步" : "已登录，启用同步") {
+                    Task { await verify(manual: true) }
                 }
+                .disabled(verifying || finished)
                 .buttonStyle(.borderedProminent).tint(Art.coral).foregroundStyle(Art.graphite)
             }
         }
@@ -351,6 +403,13 @@ private struct SignInView: View {
         .frame(width: 810, height: 570)
         .background(Art.canvas)
         .interactiveDismissDisabled()
+        .task { await monitorLogin() }
+        .onDisappear {
+            guard !finished else { return }
+            finished = true
+            session.page.stopLoading()
+            session.bridge.cancel(clearWebsiteData: !session.reconnect)
+        }
     }
 }
 

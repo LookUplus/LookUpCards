@@ -14,6 +14,8 @@ final class NASWebBridge: NSObject, WKNavigationDelegate, NASTransport, NASArtwo
     let address: NASAddress
     private let store: WKWebsiteDataStore
     private var service: WKWebView?
+    private var recoveryPage: WKWebView?
+    private var sessionID = UUID()
     private var pending: CheckedContinuation<NASSyncReply, Error>?
     private var timeout: Task<Void, Never>?
     private var requestID = UUID()
@@ -41,12 +43,50 @@ final class NASWebBridge: NSObject, WKNavigationDelegate, NASTransport, NASArtwo
     }
 
     func cancel(clearWebsiteData: Bool) {
+        sessionID = UUID()
+        recoveryPage?.stopLoading()
+        recoveryPage = nil
         finish(.failure(CancellationError()))
         service?.stopLoading()
         service = nil
         if clearWebsiteData {
             store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
         }
+    }
+
+    /// Let the configured site's home page renew its own session in the same isolated
+    /// WebKit store. Never inspect the login page, cookies, tokens or form fields.
+    func recoverLogin() async throws {
+        guard recoveryPage == nil, pending == nil else { throw NASFailure.unavailable }
+        let page = loginPage()
+        recoveryPage = page
+        defer {
+            page.stopLoading()
+            if recoveryPage === page { recoveryPage = nil }
+        }
+        for delay in [800, 1_500, 2_500] {
+            try await Task.sleep(for: .milliseconds(delay))
+            guard recoveryPage === page else { throw CancellationError() }
+            do {
+                try await verifyAccess()
+                return
+            } catch NASFailure.login {
+                continue
+            }
+        }
+        throw NASFailure.login
+    }
+
+    func verifyAccess() async throws {
+        let session = sessionID
+        let probe = try await send(NASSyncRequest(revision: nil, body: nil, sessionOnly: true), limit: .seconds(5))
+        guard session == sessionID, !Task.isCancelled else { throw CancellationError() }
+        guard try !probe.sessionActive() else { return }
+        // Only an actual 404 from /api/session means the older service might be
+        // installed. Verify its complete read-only response without applying data.
+        let legacy = try await send(NASSyncRequest(revision: nil, body: nil), limit: .seconds(8))
+        guard session == sessionID, !Task.isCancelled else { throw CancellationError() }
+        try legacy.decoded().validate()
     }
 
     func read(after revision: Int?) async throws -> NASRemote? {
@@ -115,9 +155,10 @@ final class NASWebBridge: NSObject, WKNavigationDelegate, NASTransport, NASArtwo
     private struct NASSyncRequest {
         let revision: Int?
         let body: String?
+        var sessionOnly = false
     }
 
-    private struct NASSyncReply {
+    struct NASSyncReply {
         let status: Int
         let text: String
 
@@ -134,6 +175,13 @@ final class NASWebBridge: NSObject, WKNavigationDelegate, NASTransport, NASArtwo
             }
         }
 
+        func sessionActive() throws -> Bool {
+            if status == 404 && text == "legacy" { return false }
+            try checkStatus()
+            guard status == 204, text == "active" else { throw NASFailure.incompatible }
+            return true
+        }
+
         func decoded() throws -> NASRemote {
             try checkStatus()
             guard status == 200, let value = try? JSONDecoder().decode(NASRemote.self, from: Data(text.utf8))
@@ -142,7 +190,7 @@ final class NASWebBridge: NSObject, WKNavigationDelegate, NASTransport, NASArtwo
         }
     }
 
-    private func send(_ request: NASSyncRequest) async throws -> NASSyncReply {
+    private func send(_ request: NASSyncRequest, limit: Duration = .seconds(32)) async throws -> NASSyncReply {
         guard pending == nil else { throw NASFailure.unavailable }
         let id = UUID()
         requestID = id
@@ -150,7 +198,7 @@ final class NASWebBridge: NSObject, WKNavigationDelegate, NASTransport, NASArtwo
             pending = continuation
             active = request
             timeout = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(32))
+                try? await Task.sleep(for: limit)
                 guard !Task.isCancelled, self?.requestID == id else { return }
                 self?.finish(.failure(NASFailure.unavailable))
             }
@@ -202,9 +250,14 @@ final class NASWebBridge: NSObject, WKNavigationDelegate, NASTransport, NASArtwo
                 options.method = 'POST';
                 options.body = payload;
             }
-            const path = '/app/lookupcards/api/sync' + (revision ? '?revision=' + revision : '');
+            const path = sessionOnly ? '/app/lookupcards/api/session' :
+                '/app/lookupcards/api/sync' + (revision ? '?revision=' + revision : '');
             const response = await fetch(path, options);
             if (response.type === 'opaqueredirect') return {status:401,text:''};
+            if (sessionOnly && response.status === 204) {
+                return {status:204, text:response.headers.get('X-LookUpCards-Session') === 'active' ? 'active' : ''};
+            }
+            if (sessionOnly && response.status === 404) return {status:404, text:'legacy'};
             if (response.status !== 200) return {status:response.status,text:''};
             if (+response.headers.get('Content-Length') > 10485760) return {status:413,text:''};
             const text = await response.text();
@@ -215,6 +268,7 @@ final class NASWebBridge: NSObject, WKNavigationDelegate, NASTransport, NASArtwo
         """
         let arguments: [String: Any] = [
             "bridgeURL": address.bridge.absoluteString, "revision": request.revision ?? 0,
+            "sessionOnly": request.sessionOnly,
             "payload": request.body.map { $0 as Any } ?? NSNull()
         ]
         view.callAsyncJavaScript(javascript, arguments: arguments, in: nil, in: .defaultClient) { [weak self] result in
@@ -237,7 +291,7 @@ final class NASWebBridge: NSObject, WKNavigationDelegate, NASTransport, NASArtwo
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard action.targetFrame != nil, permits(action.request.url, for: webView) else {
             // A gateway may redirect expired sessions to its login page instead of returning 401.
-            // Only the user-visible sign-in view may ever navigate there.
+            // The bridge itself must remain on its pinned page.
             if webView === service, action.targetFrame?.isMainFrame == true { finish(.failure(NASFailure.login)) }
             return .cancel
         }

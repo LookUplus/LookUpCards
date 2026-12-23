@@ -30,6 +30,7 @@ func routes(s *store, root string) (*api, error) {
 	for name, kind := range map[string]string{
 		"index.html": "text/html; charset=utf-8", "bridge.html": "text/html; charset=utf-8",
 		"style.css": "text/css; charset=utf-8", "app.js": "text/javascript; charset=utf-8",
+		"sw.js": "text/javascript; charset=utf-8", "recovery.js": "text/javascript; charset=utf-8",
 		"NetworkMarks/amex.svg": "image/svg+xml", "NetworkMarks/jcb.svg": "image/svg+xml",
 		"NetworkMarks/visa.svg": "image/svg+xml", "NetworkMarks/mastercard.svg": "image/svg+xml",
 		"NetworkMarks/unionpay.svg": "image/svg+xml",
@@ -76,7 +77,7 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "same-origin")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; connect-src 'self'; style-src 'self'; script-src 'self'; worker-src 'self'; manifest-src 'self'; img-src 'self' data:; frame-ancestors 'self'; form-action 'none'; base-uri 'none'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; connect-src 'self'; style-src 'self'; script-src 'self'; worker-src 'self'; manifest-src 'self'; img-src 'self' data:; frame-src 'self'; frame-ancestors 'self'; form-action 'none'; base-uri 'none'")
 	uid := r.Header.Values("X-Trim-Userid")
 	if len(uid) != 1 || uid[0] != a.s.owner {
 		fail(w, 403, "请使用获准的飞牛账号登录。")
@@ -108,7 +109,7 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if path != "/api/sync" && path != "/api/artwork" && !strings.HasPrefix(path, "/api/artwork/") {
+	if path != "/api/sync" && path != "/api/session" && path != "/api/artwork" && !strings.HasPrefix(path, "/api/artwork/") {
 		fail(w, 404, "页面不存在。")
 		return
 	}
@@ -119,6 +120,18 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if (!image && (len(r.Header.Values("X-LookUpCards-Client")) != 1 || (client != "web" && client != "macos"))) ||
 		(source != "" && source != "same-origin") || r.Header.Get("Origin") == "null" {
 		fail(w, 403, "请从应用内操作。")
+		return
+	}
+	// A successful probe only proves the gateway authenticated the owner. It
+	// never reads a profile or thumbnail, even on the first launch.
+	if path == "/api/session" {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			fail(w, http.StatusMethodNotAllowed, "仅支持读取。")
+			return
+		}
+		w.Header().Set("X-LookUpCards-Session", "active")
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	if image || path == "/api/artwork" {

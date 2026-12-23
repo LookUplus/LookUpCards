@@ -1,6 +1,6 @@
 // The archive and form drafts live in memory only. No analytics, client database or offline copy.
 const $ = selector => document.querySelector(selector);
-const dialog = $('dialog'), editor = $('#editor'), query = $('#query');
+const editor=$('#editor'), dialog=editor.closest('dialog'), query=$('#query');
 const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, c => (
   {'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
 const icons = {
@@ -63,6 +63,7 @@ const parts = values => values.filter(Boolean).map(escapeHTML).join(' · ');
 const empty = (title,hint='') => `<div class="empty">${icon(tab)}<strong>${escapeHTML(title)}</strong>${escapeHTML(hint)}</div>`;
 
 let archive, revision, fetching=false, saving=false, draft, noticeTimer;
+let recovering=false, firstLoad=true;
 let tab='cards', month=yearMonth(today()), cardIndex=new Map();
 const collection = (doc,section) => section==='ledger' ? doc.spending?.entries ?? [] : doc[section];
 const matchText = value => String(value ?? '').normalize('NFKC').toLowerCase().replace(/[\ufe0e\ufe0f]/g,'');
@@ -105,7 +106,7 @@ function showArtwork() {
   }
 }
 async function fetchArtwork() {
-  if (artworkRequest || tab!=='cards' || document.hidden || !archive?.cards.length) return;
+  if (recovering || artworkRequest || tab!=='cards' || document.hidden || !archive?.cards.length) return;
   const controller=new AbortController();
   artworkRequest=controller;
   const timer=setTimeout(()=>controller.abort(),10000);
@@ -485,6 +486,8 @@ async function request(payload,after) {
           snapshot.document?.schema===1 && Array.isArray(snapshot.document.cards) && Array.isArray(snapshot.document.benefits))) {
       throw new SyncError(404);
     }
+    // Only an authenticated, valid profile clears the navigation loop guard.
+    try { sessionStorage.removeItem('lookupcards.lastReconnect') } catch {}
     return snapshot;
   } catch(err) {
     throw err instanceof SyncError ? err : new SyncError(0);
@@ -509,46 +512,117 @@ function message(box,text,action='') {
   box.innerHTML=escapeHTML(text)+action;
   box.hidden=false;
 }
-function report(err,box) {
-  status('重新连接',true);
-  const login=err.status===401;
-  message(box,err.message+(draft?' 输入已保留。':''),login?' <a href="/" target="_blank" rel="noopener noreferrer">登录飞牛</a>':'');
-  if (login || err.status===403) {
-    $('#page').hidden=$('nav').hidden=true;
-    $('#loading').hidden=true;
-    artworkRequest?.abort();
-    clearTimeout(retryArt);
-    faces.clear();
-    showArtwork();
-    if (!draft) {
-      archive=revision=undefined;
-      cardIndex.clear();
-      $('#rows').replaceChildren();
-      $('#tools').replaceChildren();
-      query.value='';
+function protection(open) {
+  $('#protection').hidden=!open;
+  $('#sync').setAttribute('aria-expanded',String(open));
+}
+function workerStatus() {
+  const label=$('#worker-state');
+  const active=navigator.serviceWorker?.controller;
+  const ready=active?.scriptURL===location.origin+'/app/lookupcards/sw.js';
+  label.textContent=ready?'已启用':'未就绪，请联网刷新';
+  label.toggleAttribute('data-ready',ready);
+}
+if (isSecureContext && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('controllerchange',workerStatus);
+  navigator.serviceWorker.register('/app/lookupcards/sw.js',{scope:'/app/lookupcards/',updateViaCache:'none'})
+    .then(workerStatus,workerStatus);
+  workerStatus();
+} else {
+  $('#worker-state').textContent='此浏览器不支持';
+}
+let sessionSheet;
+function recover(reason) {
+  if (recovering) return;
+  recovering=true;
+  protection(false);
+  const root=$('#session-recovery');
+  $('#sync').hidden=$('#page').hidden=$('nav').hidden=true;
+  $('#loading').hidden=$('#alert').hidden=$('#toast').hidden=true;
+  artworkRequest?.abort();
+  clearTimeout(retryArt);
+  faces.clear();
+  showArtwork();
+  $('#rows').replaceChildren();
+  $('#tools').replaceChildren();
+  if (draft) {
+    // Hide the form without destroying the user's unsaved input. Retain its
+    // original revision for compare-and-swap when the user chooses to save.
+    dialog.close();
+  } else {
+    archive=revision=undefined;
+    cardIndex.clear();
+    query.value='';
+  }
+  $('#scroll').scrollTop=0;
+  root.hidden=false;
+  if (typeof recoverSession!=='function') {
+    // The session may expire between receiving the HTML and loading recovery.js.
+    message(root,'请先登录飞牛，再重新检查。',' <a href="/" target="_blank" rel="noopener noreferrer">登录飞牛</a> <button type="button">重新检查</button>');
+    const retry=root.querySelector('button');
+    retry.onclick=async ()=>{
+      retry.disabled=true;
+      try {
+        const r=await fetch('/app/lookupcards/api/session',{credentials:'same-origin',mode:'same-origin',
+          redirect:'manual',cache:'no-store',headers:{'X-LookUpCards-Client':'web'},signal:AbortSignal.timeout(8000)});
+        if (r.status===204 && r.headers.get('X-LookUpCards-Session')==='active') resume();
+        else retry.textContent='尚未登录，点此重试';
+      } catch { retry.textContent='连接失败，点此重试' }
+      finally { retry.disabled=false }
+    };
+    return;
+  }
+  if (!sessionSheet && 'adoptedStyleSheets' in document) {
+    sessionSheet=new CSSStyleSheet();
+    sessionSheet.replaceSync(recoveryStyles);
+    document.adoptedStyleSheets=[...document.adoptedStyleSheets,sessionSheet];
+  }
+  recoverSession(root,reason,resume,Boolean(draft));
+  function resume() {
+    recovering=false;
+    root.replaceChildren();
+    root.hidden=true;
+    $('#sync').hidden=false;
+    if (draft) {
+      render();
+      dialog.showModal();
+      message($('#error'),'登录已恢复，输入已保留。请核对后再保存。');
+      status('编辑中');
+      refreshArtwork();
+    } else {
+      $('#loading').hidden=false;
+      refresh();
     }
   }
 }
+function report(err,box) {
+  status('重新连接',true);
+  if (err.status===401 || err.status===403) {
+    recover(err.status===403?'denied':'login');
+    return;
+  }
+  message(box,err.message+(draft?' 输入已保留。':''));
+}
 async function refresh() {
-  if (fetching || draft || saving || document.hidden) return;
+  if (recovering || fetching || draft || saving || document.hidden) return;
   fetching=true;
   status('同步中');
   try {
     const snapshot=await request(null,revision);
-    if (draft) return;
-    const first=!archive;
+    if (draft || recovering) return;
     install(snapshot);
-    if (first && archive.cards.length && collection(archive,'ledger').length) tab='ledger';
+    if (firstLoad && archive.cards.length && collection(archive,'ledger').length) tab='ledger';
+    firstLoad=false;
     $('#alert').hidden=true;
     if (snapshot || $('#page').hidden) render();
     if (snapshot) refreshArtwork();
     else fetchArtwork();
     status('NAS 已连接');
   } catch (err) {
-    if (!draft) report(err,$('#alert'));
+    if (!saving && (!draft || err.status===401 || err.status===403)) report(err,$('#alert'));
   } finally {
     fetching=false;
-    if (draft) status('编辑中');
+    if (draft && !recovering) status('编辑中');
   }
 }
 function closeEditor() {
@@ -582,7 +656,7 @@ async function recoverConflict(item) {
 }
 editor.addEventListener('submit',async event=>{
   event.preventDefault();
-  if (!draft || saving || draft.conflict) return;
+  if (!draft || recovering || saving || draft.conflict) return;
   const box=$('#error');
   box.hidden=true;
   let item;
@@ -647,7 +721,7 @@ window.addEventListener('pageshow',syncKeyboard);
 query.addEventListener('focus',syncKeyboard);
 query.addEventListener('blur',()=>document.body.removeAttribute('data-keyboard'));
 $('#lens').innerHTML=icon('search');
-$('#sync').onclick=refresh;
+$('#sync').onclick=()=>{ protection($('#protection').hidden); refresh() };
 $('#add').onclick=()=>openEditor();
 $('#cancel').onclick=()=>{ if (!saving) { closeEditor(); if (!$("#page").hidden) render(); refresh() } };
 dialog.oncancel=e=>{ e.preventDefault(); $('#cancel').click() };
@@ -658,6 +732,7 @@ $('#rows').onclick=e=>{
 $('nav').onclick=e=>{
   const node=e.target.closest('[data-tab]');
   if (!node) return;
+  protection(false);
   tab=node.dataset.tab;
   query.value='';
   render();

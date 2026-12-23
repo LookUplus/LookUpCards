@@ -6,11 +6,25 @@ private final class MemoryGateway: NASTransport {
     var offline = false
     var advanceBeforeWrite = false
     var writes = 0
+    var reads = 0
+    var lastReadRevision: Int?
+    var readFailure: NASFailure?
+    var recoveries = 0
+    var onRecover: (() throws -> Void)?
     var afterWrite: (() throws -> Void)?
 
     func read(after revision: Int?) async throws -> NASRemote? {
+        reads += 1
+        lastReadRevision = revision
+        if let readFailure { throw readFailure }
         if offline { throw NASFailure.unavailable }
         return revision == latest.revision ? nil : latest
+    }
+
+    func recoverLogin() async throws {
+        recoveries += 1
+        guard let onRecover else { throw NASFailure.login }
+        try onRecover()
     }
 
     func edit(_ change: (inout SyncDocument) -> Void) {
@@ -42,6 +56,7 @@ extension Regression {
         for url in ["http://example.fnos.net/", "https://example.fnos.net.evil", "x:y@foo", "a?key=b", "a#b", "a.b", "a:443"] {
             precondition(NASAddress(url) == nil)
         }
+        try await checkSessionRecovery(in: scratch, address: address)
         let card = Card(name: "样卡", bank: "示例银行", lastFour: "0001", sourceID: "local-only",
                         customArtwork: Data([1, 2, 3]))
         var benefit = Benefit(cardID: card.id, bank: card.bank, title: "权益", reminderID: "local-only")
@@ -136,5 +151,95 @@ extension Regression {
         precondition(saved == local)
         let attributes = try FileManager.default.attributesOfItem(atPath: destination.path)
         precondition((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+    }
+
+    @MainActor
+    private static func checkSessionRecovery(in scratch: URL, address: NASAddress) async throws {
+        typealias Reply = NASWebBridge.NASSyncReply
+        let valid = try Reply(status: 204, text: "active").sessionActive()
+        let legacy = try Reply(status: 404, text: "legacy").sessionActive()
+        precondition(valid && !legacy)
+        for bad in [Reply(status: 204, text: ""), Reply(status: 204, text: "inactive"),
+                    Reply(status: 200, text: "active"), Reply(status: 404, text: "")] {
+            precondition((try? bad.sessionActive()) == nil)
+        }
+        for (code, reason) in [(401, NASFailure.login), (403, .denied)] {
+            do {
+                _ = try Reply(status: code, text: "legacy").sessionActive()
+                preconditionFailure("Authentication error must never enter compatibility mode")
+            } catch let result as NASFailure { precondition(result == reason) }
+        }
+
+        let name = "test.cards.session.\(UUID().uuidString)"
+        let prefs = UserDefaults(suiteName: name)!
+        defer { prefs.removePersistentDomain(forName: name) }
+        let library = CardLibrary(file: scratch.appending(path: "session.json"))
+        try library.commit(Library(cards: [Card(name: "示例卡", bank: "测试银行")]))
+        let gateway = MemoryGateway()
+        let sync = NASSync(library: library, preferences: prefs,
+                           archive: NASArchive(folder: scratch.appending(path: "session-history")))
+        let storeID = UUID()
+        func settle() async throws {
+            for _ in 0..<200 where sync.busy { try await Task.sleep(for: .milliseconds(5)) }
+            precondition(!sync.busy && !sync.recoveringLogin)
+        }
+        sync.start()
+        sync.poll(force: true)
+        precondition(sync.account == nil && gateway.reads == 0)
+        gateway.readFailure = .login
+        sync.connect(to: address, storeID: storeID, using: gateway)
+        try await settle()
+        precondition(sync.issue == .login && gateway.recoveries == 0 && gateway.writes == 0)
+        sync.poll(force: true)
+        precondition(!sync.busy && gateway.reads == 1)
+
+        gateway.readFailure = nil
+        sync.connect(to: address, storeID: storeID, using: gateway)
+        try await settle()
+        precondition(sync.account?.checkpoint != nil && gateway.writes == 1)
+        sync.loginWindowOpen = true
+        sync.poll(force: true)
+        sync.request()
+        precondition(!sync.busy && gateway.reads == 2)
+        sync.loginWindowOpen = false
+        gateway.readFailure = .login
+        gateway.onRecover = { gateway.readFailure = nil }
+        sync.request(full: false)
+        try await settle()
+        precondition(gateway.recoveries == 1 && gateway.reads == 4 && gateway.lastReadRevision == nil)
+        precondition(sync.issue == nil && gateway.writes == 1)
+
+        // The gateway can commit a POST, then lose its reply when the session expires.
+        // Verify that recovery reads the committed version without a duplicate write.
+        var edited = library.data
+        edited.cards[0].name = "本机更新"
+        try library.commit(edited)
+        gateway.afterWrite = { throw NASFailure.login }
+        sync.request(full: false)
+        try await settle()
+        precondition(sync.issue == nil && gateway.recoveries == 2 && gateway.writes == 2)
+        precondition(sync.account?.checkpoint?.revision == gateway.latest.revision)
+
+        for reason in [NASFailure.unavailable, .denied] {
+            gateway.readFailure = reason
+            sync.request()
+            try await settle()
+            precondition(sync.issue == reason && gateway.recoveries == 2)
+        }
+        sync.poll(force: true)
+        precondition(!sync.busy && sync.issue == .denied)
+        gateway.onRecover = {}
+        gateway.readFailure = .login
+        sync.request()
+        try await settle()
+        let attempts = gateway.reads
+        sync.poll(force: true)
+        precondition(!sync.busy && gateway.reads == attempts && sync.issue == .login && gateway.recoveries == 3)
+        gateway.onRecover = { sync.disconnect() }
+        sync.request()
+        try await settle()
+        precondition(sync.account == nil && gateway.reads == attempts + 1 && gateway.writes == 2)
+        precondition(library.data == edited)
+        gateway.onRecover = nil
     }
 }

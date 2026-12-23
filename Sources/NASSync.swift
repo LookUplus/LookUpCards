@@ -50,6 +50,7 @@ final class NASSync: ObservableObject {
     @Published private(set) var issue: NASFailure?
     @Published private(set) var conflict: NASConflict?
     @Published private(set) var busy = false
+    @Published private(set) var recoveringLogin = false
     @Published private(set) var pending = false
     @Published private(set) var copies: [URL] = []
     @Published private(set) var artworkStatus: String?
@@ -66,6 +67,8 @@ final class NASSync: ObservableObject {
     private var timer: AnyCancellable?
     private var changes: AnyCancellable?
     private var nextPoll = Date.distantPast
+    private var nextLoginCheck = Date.distantPast
+    var loginWindowOpen = false
     private var generation = UUID()
     private var applying = false
     private var dirty = true
@@ -74,8 +77,10 @@ final class NASSync: ObservableObject {
     var address: NASAddress? { account.flatMap { NASAddress($0.host) } }
 
     var status: String {
+        if recoveringLogin { return "正在恢复飞牛登录…" }
         if busy { return "正在同步…" }
-        if issue == .login || issue == .denied { return "请登录飞牛" }
+        if issue == .login { return "请登录飞牛" }
+        if issue == .denied { return "飞牛账号无访问权限" }
         if issue != nil { return "同步未完成" }
         if conflict != nil { return "需要选择版本" }
         if pending { return "更改待同步" }
@@ -141,6 +146,9 @@ final class NASSync: ObservableObject {
 
     private func invalidate(clearWebsiteData: Bool) {
         generation = UUID()
+        recoveringLogin = false
+        nextLoginCheck = .distantPast
+        loginWindowOpen = false
         scheduled?.cancel()
         scheduled = nil
         artworkTask?.cancel()
@@ -159,14 +167,18 @@ final class NASSync: ObservableObject {
     }
 
     private var canReceive: Bool {
-        guard let library, library.canUseNAS, !library.busy else { return false }
+        guard !loginWindowOpen, let library, library.canUseNAS, !library.busy else { return false }
         return panelVisible || NSApp?.windows.contains(where: { $0.attachedSheet != nil }) != true
     }
 
     func poll(force: Bool = false) {
-        guard account != nil, !busy, issue != .login, issue != .denied, conflict == nil,
+        guard let account, !busy, issue != .denied, conflict == nil,
               force || Date() >= nextPoll, canReceive else { return }
-        nextPoll = Date().addingTimeInterval(NSApp?.isActive == true ? 18 : 58)
+        let active = NSApp?.isActive == true
+        if issue == .login {
+            guard account.checkpoint != nil, active, Date() >= nextLoginCheck else { return }
+        }
+        nextPoll = Date().addingTimeInterval(active ? 18 : 58)
         request(full: force)
     }
 
@@ -193,21 +205,37 @@ final class NASSync: ObservableObject {
         Task { @MainActor in
             defer {
                 if generation == token {
+                    recoveringLogin = false
                     busy = false
                     if pending && issue == nil && conflict == nil { schedule() }
                 }
             }
             do {
-                do {
-                    try await synchronize(transport, token: token, full: full, choice: choice)
-                } catch NASFailure.changed {
-                    // A competing POST won. Re-evaluate against the latest revision without
-                    // carrying an earlier conflict resolution over to an unseen document.
-                    try await synchronize(transport, token: token, full: true, choice: nil)
+                var mayRecover = account.checkpoint != nil
+                var mayReconcile = true
+                var first = true
+                while generation == token {
+                    do {
+                        try await synchronize(transport, token: token, full: first ? full : true,
+                                              choice: first ? choice : nil)
+                        return
+                    } catch NASFailure.changed where mayReconcile {
+                        mayReconcile = false
+                    } catch NASFailure.login where mayRecover && generation == token {
+                        mayRecover = false
+                        recoveringLogin = true
+                        try await transport.recoverLogin()
+                        guard generation == token else { return }
+                        recoveringLogin = false
+                    }
+                    // The previous POST may have committed even though its response was
+                    // lost. Re-read the full snapshot; never replay a stale conflict choice.
+                    first = false
                 }
             } catch {
                 guard generation == token else { return }
                 issue = error as? NASFailure ?? .invalid
+                if issue == .login { nextLoginCheck = Date().addingTimeInterval(300) }
             }
         }
     }

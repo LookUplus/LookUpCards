@@ -72,6 +72,7 @@ struct NASUpload: Encodable {
 protocol NASTransport: AnyObject {
     func read(after revision: Int?) async throws -> NASRemote?
     func write(_ upload: NASUpload) async throws -> NASRemote
+    func recoverLogin() async throws
 }
 
 /// Acknowledgements refer to both the server version and the local copy it represents.

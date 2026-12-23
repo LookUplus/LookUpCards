@@ -7,21 +7,28 @@
   <meta name="theme-color" content="#1d202d" media="(prefers-color-scheme: dark)">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="LookUp Cards">
+  <meta name="lookupcards-entry" content="1">
   <title>LookUp Cards</title>
   <link rel="manifest" href="/app/lookupcards/manifest.webmanifest" crossorigin="use-credentials">
   <link rel="icon" href="/app/lookupcards/icon.png">
   <link rel="apple-touch-icon" href="/app/lookupcards/icon.png">
   <link rel="stylesheet" href="/app/lookupcards/style.css">
+  <script src="/app/lookupcards/recovery.js" defer></script>
   <script type="module" src="/app/lookupcards/app.js"></script>
 </head>
 <body>
   <div id="scroll">
     <header>
       <div class="brand"><img src="/app/lookupcards/icon.png" width="33" height="33" alt="">LookUp Cards</div>
-      <button id="sync" type="button" aria-label="从 NAS 刷新">连接中</button>
+      <button id="sync" type="button" aria-label="从 NAS 刷新" aria-controls="protection" aria-expanded="false">连接中</button>
     </header>
+    <aside id="protection" hidden>
+      <strong>主屏幕启动保护</strong><span id="worker-state" role="status">检查中…</span>
+      <p>登录过期时，会在当前窗口尝试恢复。需要验证时，请在这里登录飞牛。</p>
+    </aside>
     <div role="alert" id="alert" hidden></div>
     <main>
+      <div id="session-recovery" hidden></div>
       <section id="page" aria-labelledby="heading" hidden>
         <div class="bar">
           <h1 id="heading"></h1>
