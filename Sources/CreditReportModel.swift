@@ -3,7 +3,7 @@ import Foundation
 
 let creditAccountTypes = ["信用卡", "信用卡·外币", "消费贷款", "住房贷款", "其他"]
 let creditCurrencies = ["人民币", "美元", "欧元", "英镑", "日元", "香港元", "澳门元", "其他"]
-let creditAccountStatuses = ["正常", "已销户", "已结清"]
+let creditAccountStatuses = ["正常", "未激活", "已销户", "已结清"]
 let creditQueryReasons = ["信用卡审批", "贷款审批", "贷后管理", "担保资格审查", "本人查询"]
 
 struct CreditAccount: Identifiable, Codable, Equatable, Sendable {
@@ -62,7 +62,7 @@ struct CreditAccount: Identifiable, Codable, Equatable, Sendable {
     }
 
     var isCreditCard: Bool { accountType.hasPrefix("信用卡") }
-    var isActive: Bool { status == "正常" }
+    var isActive: Bool { status != "已销户" && status != "已结清" }
     var isLoan: Bool { !isCreditCard }
 }
 
@@ -96,6 +96,7 @@ struct CreditQuery: Identifiable, Codable, Equatable, Sendable {
 }
 
 struct CreditReport: Codable, Equatable, Sendable {
+    var id: String
     var schemaVersion: Int
     var reportDate: String
     var sourceLabel: String
@@ -105,9 +106,10 @@ struct CreditReport: Codable, Equatable, Sendable {
     var accounts: [CreditAccount]
     var queries: [CreditQuery]
 
-    init(schemaVersion: Int = 1, reportDate: String = "", sourceLabel: String = "",
+    init(id: String = UUID().uuidString, schemaVersion: Int = 1, reportDate: String = "", sourceLabel: String = "",
          overdueSummary: String = "", publicRecordNote: String = "", notes: String = "",
          accounts: [CreditAccount] = [], queries: [CreditQuery] = []) {
+        self.id = id
         self.schemaVersion = schemaVersion
         self.reportDate = reportDate
         self.sourceLabel = sourceLabel
@@ -120,6 +122,7 @@ struct CreditReport: Codable, Equatable, Sendable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
         schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
         reportDate = try c.decodeIfPresent(String.self, forKey: .reportDate) ?? ""
         sourceLabel = try c.decodeIfPresent(String.self, forKey: .sourceLabel) ?? ""
@@ -307,6 +310,46 @@ enum CreditReportStats {
         return (parsed, skipped)
     }
 
+    private static func accountIdentity(_ account: CreditAccount) -> String {
+        "\(account.accountType)|\(account.currency)|\(account.openedAt)|\(account.institution)"
+    }
+
+    static func diff(older: CreditReport, newer: CreditReport) -> CreditReportDiff {
+        let oldMap = Dictionary(older.accounts.map { (accountIdentity($0), $0) }, uniquingKeysWith: { a, _ in a })
+        let newMap = Dictionary(newer.accounts.map { (accountIdentity($0), $0) }, uniquingKeysWith: { a, _ in a })
+        var opened: [CreditAccount] = []
+        var closed: [CreditAccount] = []
+        var disappeared = 0
+        for (key, oldAcc) in oldMap {
+            if let newAcc = newMap[key] {
+                if oldAcc.isActive && !newAcc.isActive { closed.append(newAcc) }
+            } else {
+                disappeared += 1
+            }
+        }
+        for (key, newAcc) in newMap where oldMap[key] == nil {
+            opened.append(newAcc)
+        }
+        opened.sort { $0.openedAt > $1.openedAt }
+        closed.sort { $0.closedAt > $1.closedAt }
+        let oldFrom = older.reportDate
+        let newTo = newer.reportDate
+        let addedQ = newer.queries.filter { q in
+            !q.isSelf && String(q.date.prefix(10)) > String(oldFrom.prefix(10)) && String(q.date.prefix(10)) <= String(newTo.prefix(10))
+        }.count
+        let oldSums = bankSummaries(older.accounts)
+        let newSums = bankSummaries(newer.accounts)
+        let oldLim = oldSums.reduce(0.0) { $0 + $1.maxLimit }
+        let newLim = newSums.reduce(0.0) { $0 + $1.maxLimit }
+        let oldBal = oldSums.reduce(0.0) { $0 + $1.totalBalance }
+        let newBal = newSums.reduce(0.0) { $0 + $1.totalBalance }
+        return CreditReportDiff(
+            olderDate: older.reportDate, newerDate: newer.reportDate,
+            newlyOpened: opened, newlyClosed: closed, disappearedCount: disappeared,
+            institutionQueriesAdded: addedQ, maxLimitDelta: newLim - oldLim, balanceDelta: newBal - oldBal
+        )
+    }
+
     static func sampleReport() -> CreditReport {
         var report = CreditReport(
             reportDate: "2026-12-01",
@@ -341,49 +384,181 @@ enum CreditReportStats {
     }
 }
 
+
+struct CreditReportArchive: Codable, Equatable, Sendable {
+    var schemaVersion: Int
+    var selectedReportID: String?
+    var reports: [CreditReport]
+
+    init(schemaVersion: Int = 2, selectedReportID: String? = nil, reports: [CreditReport] = []) {
+        self.schemaVersion = 2
+        self.selectedReportID = selectedReportID
+        self.reports = reports
+        normalizeSelection()
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = 2
+        selectedReportID = try c.decodeIfPresent(String.self, forKey: .selectedReportID)
+        reports = try c.decode([CreditReport].self, forKey: .reports)
+        normalizeSelection()
+    }
+
+    mutating func normalizeSelection() {
+        let sorted = sortedReports
+        if let sel = selectedReportID, sorted.contains(where: { $0.id == sel }) {
+            selectedReportID = sel
+        } else {
+            selectedReportID = sorted.last?.id
+        }
+    }
+
+    var sortedReports: [CreditReport] {
+        reports.sorted { lhs, rhs in
+            if lhs.reportDate != rhs.reportDate { return lhs.reportDate < rhs.reportDate }
+            return lhs.id < rhs.id
+        }
+    }
+
+    var current: CreditReport? {
+        guard !reports.isEmpty else { return nil }
+        if let sel = selectedReportID, let found = reports.first(where: { $0.id == sel }) { return found }
+        return sortedReports.last
+    }
+
+    static func fromSingle(_ report: CreditReport) -> CreditReportArchive {
+        CreditReportArchive(selectedReportID: report.id, reports: [report])
+    }
+}
+
+struct CreditReportDiff: Equatable, Sendable {
+    let olderDate: String
+    let newerDate: String
+    let newlyOpened: [CreditAccount]
+    let newlyClosed: [CreditAccount]
+    let disappearedCount: Int
+    let institutionQueriesAdded: Int
+    let maxLimitDelta: Double
+    let balanceDelta: Double
+
+    var isEmptyChange: Bool { newlyOpened.isEmpty && newlyClosed.isEmpty && institutionQueriesAdded == 0 }
+}
+
 @MainActor
 final class CreditReportStore: ObservableObject {
     let fileURL: URL
     let backupDirectory: URL
-    @Published private(set) var report: CreditReport
+    @Published private(set) var archive: CreditReportArchive
     @Published var errorMessage: String?
+
+    var report: CreditReport {
+        archive.current ?? CreditReport()
+    }
 
     init(directory: URL, previewMode: Bool = false) {
         let folder = directory
         self.fileURL = folder.appendingPathComponent(previewMode ? "credit-report-demo.json" : "credit-report.json", isDirectory: false)
         self.backupDirectory = folder.appendingPathComponent("Credit Backups", isDirectory: true)
-        var loaded = CreditReport()
+        var loaded = CreditReportArchive()
         if let data = try? Data(contentsOf: self.fileURL), !data.isEmpty {
-            do {
-                loaded = try JSONDecoder().decode(CreditReport.self, from: data)
-            } catch {
+            if let decodedArchive = try? JSONDecoder().decode(CreditReportArchive.self, from: data) {
+                loaded = decodedArchive
+            } else if let legacy = try? JSONDecoder().decode(CreditReport.self, from: data) {
+                loaded = CreditReportArchive.fromSingle(legacy)
+            } else {
                 self.errorMessage = "本机征信文件读取失败，原文件保持不动；可先备份再重新保存。"
             }
         }
-        self.report = loaded
+        loaded.normalizeSelection()
+        self.archive = loaded
+    }
+
+    func selectReport(id: String) {
+        guard archive.reports.contains(where: { $0.id == id }) else { return }
+        archive.selectedReportID = id
+        archive.normalizeSelection()
     }
 
     func save(_ next: CreditReport) throws {
+        var updated = archive
+        if let idx = updated.reports.firstIndex(where: { $0.id == next.id }) {
+            updated.reports[idx] = next
+        } else {
+            updated.reports.append(next)
+        }
+        updated.selectedReportID = next.id
+        updated.normalizeSelection()
+        try saveArchive(updated)
+    }
+
+    func deleteReport(id: String) throws {
+        var updated = archive
+        updated.reports.removeAll { $0.id == id }
+        updated.normalizeSelection()
+        try saveArchive(updated)
+    }
+
+    @discardableResult
+    func upsertImportedReports(_ incoming: [CreditReport]) throws -> (added: Int, replaced: Int, skipped: Int) {
+        var added = 0, replaced = 0, skipped = 0
+        var updated = archive
+        for var item in incoming {
+            let day = String(item.reportDate.prefix(10))
+            guard !day.isEmpty else { skipped += 1; continue }
+            item.reportDate = item.reportDate.count > 10 ? day : item.reportDate
+            if let idx = updated.reports.firstIndex(where: { String($0.reportDate.prefix(10)) == day }) {
+                var probe = item
+                probe.id = updated.reports[idx].id
+                if updated.reports[idx] == probe {
+                    skipped += 1
+                } else {
+                    updated.reports[idx] = probe
+                    replaced += 1
+                }
+            } else {
+                updated.reports.append(item)
+                added += 1
+            }
+        }
+        updated.selectedReportID = incoming.map(\.reportDate).max().flatMap { latestDay in
+            updated.reports.last(where: { String($0.reportDate.prefix(10)) == String(latestDay.prefix(10)) })?.id
+        } ?? updated.selectedReportID
+        updated.normalizeSelection()
+        try saveArchive(updated)
+        return (added, replaced, skipped)
+    }
+
+    func saveArchive(_ nextArchive: CreditReportArchive) throws {
+        var normalized = nextArchive
+        normalized.schemaVersion = 2
+        normalized.normalizeSelection()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(next)
+        let data = try encoder.encode(normalized)
         try persistData(data, makingBackupOfExisting: true)
-        report = next
+        archive = normalized
         errorMessage = nil
     }
 
     func export(to url: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(report)
+        let data = try encoder.encode(archive)
         try data.write(to: url, options: [.atomic])
         try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o600)], ofItemAtPath: url.path)
     }
 
-    func importFile(from url: URL) throws {
+    @discardableResult
+    func importFile(from url: URL) throws -> String {
         let data = try Data(contentsOf: url)
-        let decoded = try JSONDecoder().decode(CreditReport.self, from: data)
-        try save(decoded)
+        if let importedArchive = try? JSONDecoder().decode(CreditReportArchive.self, from: data) {
+            try saveArchive(importedArchive)
+            return "已从完整备份恢复 \(importedArchive.reports.count) 期征信报告（原数据已自动备份到 Credit Backups）。"
+        }
+        let single = try JSONDecoder().decode(CreditReport.self, from: data)
+        let result = try upsertImportedReports([single])
+        return "单期备份已合并：新增 \(result.added) 期、覆盖更新 \(result.replaced) 期、跳过重复 \(result.skipped) 期（原有其他历史期已保留）。"
     }
 
     func loadSample() throws {
@@ -407,7 +582,7 @@ final class CreditReportStore: ObservableObject {
         do {
             try writeSecure(data, to: fileURL)
             let written = try Data(contentsOf: fileURL)
-            _ = try JSONDecoder().decode(CreditReport.self, from: written)
+            _ = try JSONDecoder().decode(CreditReportArchive.self, from: written)
             try fm.setAttributes([.posixPermissions: NSNumber(value: 0o600)], ofItemAtPath: fileURL.path)
         } catch {
             throw error

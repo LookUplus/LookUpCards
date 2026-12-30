@@ -182,6 +182,8 @@ private struct CardNetworkBadge: View {
 }
 
 enum WorkspacePage: Hashable {
+    static let mileageHubDefault: WorkspacePage = .mileageCompare
+
     case overview, cards, spending, creditReport, mileage, mileageCompare, benefits, history, bank(String)
 
     var title: String {
@@ -443,7 +445,7 @@ struct Dashboard: View {
             nav(.cards, icon: "creditcard", count: cards.count)
             nav(.spending, icon: "chart.bar.xaxis")
             nav(.creditReport, icon: "person.text.rectangle")
-            nav(.mileage, icon: "airplane")
+            nav(WorkspacePage.mileageHubDefault, title: "里程测算", icon: "airplane")
             if !banks.isEmpty {
                 Rectangle().fill(Art.stroke).frame(height: 1)
                     .padding(.horizontal, 17).padding(.top, 14).padding(.bottom, 13)
@@ -500,7 +502,7 @@ struct Dashboard: View {
     private func isSidebarSelected(_ destination: WorkspacePage) -> Bool {
         switch destination {
         case .overview: return [.overview, .benefits, .history].contains(page)
-        case .mileage: return [.mileage, .mileageCompare].contains(page)
+        case .mileage, .mileageCompare: return [.mileage, .mileageCompare].contains(page)
         default: return page == destination
         }
     }
@@ -516,7 +518,7 @@ struct Dashboard: View {
         }
     }
 
-    private func nav(_ destination: WorkspacePage, icon: String, count: Int? = nil) -> some View {
+    private func nav(_ destination: WorkspacePage, title: String? = nil, icon: String, count: Int? = nil) -> some View {
         let selected = isSidebarSelected(destination) && !showingSearch
         return Button { navigate(destination) } label: {
             HStack(spacing: 9) {
@@ -527,7 +529,7 @@ struct Dashboard: View {
                         Image(systemName: icon).font(.system(size: 14, weight: .medium)).frame(width: 23)
                     }
                 }
-                Text(destination.title).lineLimit(1)
+                Text(title ?? destination.title).lineLimit(1)
                 Spacer()
                 if let count, count > 0 {
                     Text(count.formatted()).monospacedDigit().font(.system(size: 10, weight: .semibold))
@@ -721,7 +723,7 @@ struct Dashboard: View {
                     .font(.system(size: 13)).foregroundStyle(Art.muted)
             }
             GlassSegments("里程视图", selection: mileageSegmentIndex,
-                          options: [(0, "里程回本"), (1, "里程对比")])
+                          options: [(1, "里程对比"), (0, "里程回本")])
             if mileageSegmentIndex.wrappedValue == 1 {
                 MileageCompareView(embedded: true)
             } else {

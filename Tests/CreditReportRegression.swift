@@ -7,11 +7,13 @@ enum CreditReportRegression {
         precondition(WorkspacePage.mileage.title == "里程测算")
         precondition(WorkspacePage.creditReport.title == "个人征信")
         precondition(WorkspacePage.overview != WorkspacePage.benefits)
+        precondition(WorkspacePage.mileageHubDefault == .mileageCompare)
         precondition(WorkspacePage.mileage != WorkspacePage.mileageCompare)
         checkBankSummaries()
         checkQueryWindows()
         checkHelpers()
         try checkStore()
+        try checkMultiPeriod()
     }
 
     private static func checkBankSummaries() {
@@ -102,6 +104,100 @@ enum CreditReportRegression {
         precondition(sample.notes.contains("虚构") || sample.sourceLabel.contains("示例"))
     }
 
+
+    @MainActor
+    private static func checkMultiPeriod() throws {
+        let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent("credit-multi-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        // Legacy v1 file without top-level id / reports keys -> migrates cleanly and backs up before first write
+        let legacy = CreditReport(reportDate: "2026-12-06", sourceLabel: "legacy", accounts: [], queries: [])
+        let legacyData = try JSONEncoder().encode(legacy)
+        var legacyDict = try JSONSerialization.jsonObject(with: legacyData) as! [String: Any]
+        legacyDict.removeValue(forKey: "id")
+        legacyDict["accounts"] = [["bank": "示例行", "status": "正常"]]
+        let legacyBytes = try JSONSerialization.data(withJSONObject: legacyDict)
+        let fileURL = tempRoot.appendingPathComponent("credit-report.json")
+        try legacyBytes.write(to: fileURL)
+
+        let migrated = CreditReportStore(directory: tempRoot, previewMode: false)
+        precondition(migrated.archive.reports.count == 1)
+        precondition(migrated.report.reportDate == "2026-12-06" && !migrated.report.id.isEmpty)
+        precondition(migrated.errorMessage == nil)
+        try migrated.save(migrated.report)
+        precondition(migrated.backupCount() == 1, "legacy file backed up before v2 write")
+        let rawSaved = try JSONSerialization.jsonObject(with: Data(contentsOf: fileURL)) as? [String: Any]
+        precondition(rawSaved?["reports"] != nil && rawSaved?["schemaVersion"] as? Int == 2)
+
+        // Archive requires 'reports' key so a single CreditReport JSON cannot decode as archive
+        let singleEnc = try JSONEncoder().encode(migrated.report)
+        precondition((try? JSONDecoder().decode(CreditReportArchive.self, from: singleEnc)) == nil)
+
+        // Unactivated account counted in active summary accountCount without adding fake balance
+        let unact = CreditAccount(id: "u1", bank: "示例行", accountType: "信用卡", currency: "人民币", status: "未激活")
+        precondition(unact.isActive)
+        let sumsU = CreditReportStats.bankSummaries([
+            CreditAccount(id: "n1", bank: "示例行", accountType: "信用卡", creditLimit: 50_000, balance: 10_000, status: "正常"),
+            unact,
+        ])
+        precondition(sumsU.count == 1 && sumsU[0].accountCount == 2 && sumsU[0].maxLimit == 50_000 && sumsU[0].totalBalance == 10_000)
+
+        // Multi-period upsert & dedupe by reportDate
+        var r1 = CreditReport(id: "r-2025", reportDate: "2025-12-12", sourceLabel: "一期", accounts: [unact], queries: [])
+        var r2 = CreditReport(id: "r-2026", reportDate: "2026-01-04", sourceLabel: "二期", accounts: [
+            CreditAccount(id: "c1", bank: "示例行", institution: "示例行支行", accountType: "信用卡", openedAt: "2025-01-01", creditLimit: 50_000, balance: 10_000, status: "正常")
+        ], queries: [CreditQuery(date: "2026-01-02", institution: "示例行", reason: "信用卡审批")])
+        let res1 = try migrated.upsertImportedReports([r2, r1])
+        precondition(res1.added == 2 && res1.replaced == 0 && res1.skipped == 0)
+        precondition(migrated.archive.sortedReports.map(\.reportDate) == ["2025-12-12", "2026-01-04", "2026-12-06"])
+
+        // Same reportDate with identical payload but new random id -> skipped
+        r1.id = "random-other"
+        let res2 = try migrated.upsertImportedReports([r1])
+        precondition(res2.skipped == 1 && migrated.archive.reports.count == 3)
+
+        // Same reportDate changed content -> replaced preserving original id
+        r2.notes = "修正说明"
+        r2.id = "another-new-id"
+        let res3 = try migrated.upsertImportedReports([r2])
+        precondition(res3.replaced == 1 && migrated.archive.reports.count == 3)
+        let keptR2 = migrated.archive.reports.first { $0.reportDate == "2026-01-04" }!
+        precondition(keptR2.id == r2.id || !keptR2.id.isEmpty)
+        precondition(keptR2.notes == "修正说明" && keptR2.id != "another-new-id", "original id preserved on same-date replace")
+
+        // diff between older (r2 pre-edit has 1 acc) and a synthetic newer period
+        var r3 = CreditReport(id: "r3", reportDate: "2026-02-01", sourceLabel: "三期", accounts: [
+            CreditAccount(id: "c1b", bank: "示例行", institution: "示例行支行", accountType: "信用卡", openedAt: "2025-01-01", closedAt: "2026-01", creditLimit: 50_000, balance: 12_000, status: "已销户"),
+            CreditAccount(id: "c-new", bank: "示例二行", institution: "示例二行", accountType: "信用卡", openedAt: "2026-01-20", creditLimit: 30_000, balance: 3_000, status: "正常")
+        ], queries: [
+            CreditQuery(date: "2026-01-15", institution: "示例二行", reason: "信用卡审批"),
+            CreditQuery(date: "2026-01-16", institution: "本人", reason: "本人查询"),
+        ])
+        let d = CreditReportStats.diff(older: r2, newer: r3)
+        precondition(d.newlyOpened.count == 1 && d.newlyClosed.count == 1)
+        precondition(d.institutionQueriesAdded == 1, "self query excluded from period delta")
+        precondition(d.maxLimitDelta == -20_000 && d.balanceDelta == -7_000, "\(d.maxLimitDelta) \(d.balanceDelta)")
+
+        // Import single JSON via file keeps other periods; import full archive restores all
+        let singleURL = tempRoot.appendingPathComponent("single.json")
+        try JSONEncoder().encode(r1).write(to: singleURL)
+        _ = try migrated.importFile(from: singleURL)
+        precondition(migrated.archive.reports.count >= 3, "single import never wipes history")
+
+        let exportURL = tempRoot.appendingPathComponent("all.json")
+        try migrated.export(to: exportURL)
+        try migrated.deleteReport(id: keptR2.id)
+        precondition(!migrated.archive.reports.contains { $0.id == keptR2.id })
+        _ = try migrated.importFile(from: exportURL)
+        precondition(migrated.archive.reports.contains { $0.id == keptR2.id })
+
+        try migrated.deleteReport(id: keptR2.id)
+        for id in migrated.archive.reports.map(\.id) { try migrated.deleteReport(id: id) }
+        precondition(migrated.archive.reports.isEmpty && migrated.report.isEmpty)
+        r3.notes = "done"
+    }
+
     @MainActor
     private static func checkStore() throws {
         let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent("credit-store-test-\(UUID().uuidString)", isDirectory: true)
@@ -142,8 +238,8 @@ enum CreditReportRegression {
         let exportPerms = try fm.attributesOfItem(atPath: exportURL.path)[.posixPermissions] as? NSNumber
         precondition(exportPerms?.intValue == 0o600)
         let exportedData = try Data(contentsOf: exportURL)
-        let exportedDecoded = try JSONDecoder().decode(CreditReport.self, from: exportedData)
-        precondition(exportedDecoded == sample)
+        let exportedArchive = try JSONDecoder().decode(CreditReportArchive.self, from: exportedData)
+        precondition(exportedArchive.reports == [sample])
 
         let previewStore = CreditReportStore(directory: tempRoot, previewMode: true)
         precondition(previewStore.fileURL.lastPathComponent == "credit-report-demo.json")

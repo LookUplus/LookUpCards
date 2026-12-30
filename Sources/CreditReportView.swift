@@ -22,6 +22,7 @@ struct CreditReportView: View {
     @State private var accountToDelete: CreditAccount?
     @State private var queryToDelete: CreditQuery?
     @State private var confirmClearAll = false
+    @State private var confirmDeletePeriod = false
     @State private var feedback: String?
 
     private struct MetaEditorPayload: Identifiable {
@@ -46,9 +47,10 @@ struct CreditReportView: View {
                 noticeBanner(feedback, warning: false) { self.feedback = nil }
             }
 
-            if store.report.isEmpty {
+            if store.archive.reports.isEmpty {
                 emptyState
             } else {
+                periodSwitcherBar
                 heroCard
                 complianceStrip
             }
@@ -128,11 +130,19 @@ struct CreditReportView: View {
         }
         .confirmationDialog("清空全部征信记录？", isPresented: $confirmClearAll, titleVisibility: .visible) {
             Button("清空（保留一份自动备份）", role: .destructive) {
-                persist(CreditReport())
+                do { try store.saveArchive(CreditReportArchive()) } catch { showError(error) }
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("清空前会自动把当前完整内容备份到本地 Credit Backups 文件夹（权限 0600），不会动你的卡片档案。")
+            Text("清空前会自动把全部期数的完整内容备份到本地 Credit Backups 文件夹（权限 0600），不会动你的卡片档案。")
+        }
+        .confirmationDialog("删除当前这一期报告？", isPresented: $confirmDeletePeriod, titleVisibility: .visible) {
+            Button("删除 \(store.report.reportDate) 这一期", role: .destructive) {
+                do { try store.deleteReport(id: store.report.id) } catch { showError(error) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("只删除当前查看的这一期（共 \(store.archive.reports.count) 期），其余历史期保留；操作前会自动完整备份。")
         }
     }
 
@@ -225,6 +235,65 @@ struct CreditReportView: View {
         .background(warning ? Art.wash : Art.jade.opacity(0.12), in: RoundedRectangle(cornerRadius: 11))
     }
 
+    private var sortedPeriods: [CreditReport] { store.archive.sortedReports }
+
+    private var currentPeriodIndex: Int {
+        sortedPeriods.firstIndex(where: { $0.id == store.report.id }) ?? max(0, sortedPeriods.count - 1)
+    }
+
+    private var periodSwitcherBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { periodPickerGroup; Spacer(minLength: 8); deletePeriodButton }
+                VStack(alignment: .leading, spacing: 8) { periodPickerGroup; deletePeriodButton }
+            }
+            Text("切换查看期只影响屏幕显示、不改档案；在界面里编辑账户、查询或概况时，只保存到当前选中的这一期。")
+                .font(.caption2).foregroundStyle(Art.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(Panel(radius: 13))
+    }
+
+    private var periodPickerGroup: some View {
+        HStack(spacing: 8) {
+            smallTag("共 \(sortedPeriods.count) 期", tint: Art.lavender, bg: Art.coolWash)
+            Picker("报告期", selection: Binding(
+                get: { store.report.id },
+                set: { store.selectReport(id: $0) }
+            )) {
+                ForEach(sortedPeriods.reversed(), id: \.id) { period in
+                    Text("\(period.reportDate)\(period.id == sortedPeriods.last?.id ? "（最新）" : "")").tag(period.id)
+                }
+            }
+            .labelsHidden()
+            .frame(minWidth: 150, maxWidth: 215)
+            HStack(spacing: 4) {
+                Button { stepPeriod(-1) } label: {
+                    Image(systemName: "chevron.left").frame(width: 24, height: 24)
+                }
+                .help("查看更早一期").disabled(currentPeriodIndex <= 0)
+                Button { stepPeriod(1) } label: {
+                    Image(systemName: "chevron.right").frame(width: 24, height: 24)
+                }
+                .help("查看更新一期").disabled(currentPeriodIndex >= sortedPeriods.count - 1)
+            }
+            .buttonStyle(.bordered).controlSize(.small).fixedSize()
+        }
+    }
+
+    private var deletePeriodButton: some View {
+        Button("删除本期…", role: .destructive) { confirmDeletePeriod = true }
+            .controlSize(.small).fixedSize()
+    }
+
+    private func stepPeriod(_ delta: Int) {
+        let nextIndex = currentPeriodIndex + delta
+        guard sortedPeriods.indices.contains(nextIndex) else { return }
+        store.selectReport(id: sortedPeriods[nextIndex].id)
+    }
+
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: 14) {
             Label("还没有录入个人征信报告", systemImage: "doc.text.magnifyingglass")
@@ -272,7 +341,7 @@ struct CreditReportView: View {
                         .font(.system(size: 26, weight: .bold)).monospacedDigit().foregroundStyle(.white)
                 }
                 Spacer()
-                Text("本地征信快照").font(.caption.weight(.semibold))
+                Text(store.report.id == sortedPeriods.last?.id ? "最新一期" : "历史期快照").font(.caption.weight(.semibold))
                     .padding(.horizontal, 9).padding(.vertical, 4)
                     .background(.white.opacity(0.12), in: Capsule())
                     .foregroundStyle(.white.opacity(0.9))
@@ -413,7 +482,7 @@ struct CreditReportView: View {
             let filterOK: Bool
             switch accountFilter {
             case 0: filterOK = account.isActive && !account.isLoan
-            case 1: filterOK = !account.isActive
+            case 1: filterOK = account.status == "已销户"
             case 2: filterOK = account.isLoan
             default: filterOK = true
             }
@@ -534,6 +603,19 @@ struct CreditReportView: View {
         .modifier(Panel(radius: 14))
     }
 
+    private func trendMetric(_ title: String, _ value: String, sub: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.caption).foregroundStyle(Art.muted)
+            Text(value).font(.callout.weight(.bold)).foregroundStyle(Art.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(sub).font(.caption2).foregroundStyle(Art.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Art.canvas, in: RoundedRectangle(cornerRadius: 10))
+    }
+
     private func detailMetric(_ title: String, _ value: String, highlight: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.caption2).foregroundStyle(Art.muted)
@@ -546,6 +628,7 @@ struct CreditReportView: View {
     private func statusTint(_ status: String) -> Color {
         switch status {
         case "正常": return Art.jade
+        case "未激活": return Art.warmInk
         case "已结清": return Art.lavender
         default: return Art.muted
         }
@@ -742,8 +825,88 @@ struct CreditReportView: View {
         }
     }
 
+    private var previousPeriod: CreditReport? {
+        let idx = currentPeriodIndex
+        guard sortedPeriods.count > 1, idx > 0, idx < sortedPeriods.count else { return nil }
+        return sortedPeriods[idx - 1]
+    }
+
+    private func signedMoneyDelta(_ value: Double) -> String {
+        if hideAmounts { return "¥ ••••" }
+        let absLabel = moneyLabel(abs(value), hasValue: true)
+        if abs(value) < 0.005 { return moneyLabel(0, hasValue: true) }
+        return (value > 0 ? "+" : "−") + absLabel
+    }
+
     private var reportInfoSection: some View {
         VStack(alignment: .leading, spacing: 14) {
+            if let prev = previousPeriod {
+                let d = CreditReportStats.diff(older: prev, newer: store.report)
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("与上一期对比（\(d.olderDate) → \(d.newerDate)）")
+                        .font(.headline).foregroundStyle(Art.ink)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), spacing: 10)], alignment: .leading, spacing: 10) {
+                        trendMetric("新开户账户", "+\(d.newlyOpened.count) 户", sub: "报告间新出现")
+                        trendMetric("销户 / 结清", "\(d.newlyClosed.count) 户", sub: "期间状态变更")
+                        trendMetric("期间新增机构查询", "\(d.institutionQueriesAdded) 次", sub: "两期报告日之间")
+                        trendMetric("最高额度合计变化", signedMoneyDelta(d.maxLimitDelta), sub: "余额合计变化 \(signedMoneyDelta(d.balanceDelta))")
+                    }
+                    if !d.newlyOpened.isEmpty {
+                        Text("新开户：" + d.newlyOpened.prefix(5).map { "\($0.openedAt) \($0.bank)\($0.currency == "人民币" ? "" : "（\($0.currency)）")" }.joined(separator: "；") + (d.newlyOpened.count > 5 ? " 等" : ""))
+                            .font(.caption).foregroundStyle(Art.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !d.newlyClosed.isEmpty {
+                        Text("销户/结清：" + d.newlyClosed.prefix(5).map { "\($0.bank)\($0.closedAt.isEmpty ? "" : "（\($0.closedAt)）")" }.joined(separator: "；") + (d.newlyClosed.count > 5 ? " 等" : ""))
+                            .font(.caption).foregroundStyle(Art.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .modifier(Panel(radius: 14))
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text("各期档案趋势一览（共 \(sortedPeriods.count) 期）").font(.headline).foregroundStyle(Art.ink)
+                Text("按报告日期排列；点任意一期可切到该期的「银行占用」查看。").font(.caption).foregroundStyle(Art.muted)
+                VStack(spacing: 8) {
+                    ForEach(sortedPeriods.reversed(), id: \.id) { period in
+                        let sums = CreditReportStats.bankSummaries(period.accounts)
+                        let activeCC = period.accounts.filter { $0.isCreditCard && $0.isActive }.count
+                        let lim = sums.reduce(0.0) { $0 + $1.maxLimit }
+                        let bal = sums.reduce(0.0) { $0 + $1.totalBalance }
+                        let isCurrent = period.id == store.report.id
+                        Button {
+                            store.selectReport(id: period.id)
+                            section = 0
+                        } label: {
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(period.reportDate).font(.callout.weight(.semibold)).monospacedDigit().foregroundStyle(Art.ink)
+                                        if period.id == sortedPeriods.last?.id { smallTag("最新", tint: Art.jade, bg: Art.jade.opacity(0.12)) }
+                                        if isCurrent { smallTag("查看中", tint: Art.lavender, bg: Art.coolWash) }
+                                    }
+                                    Text("未销户信用卡 \(activeCC) 户").font(.caption2).foregroundStyle(Art.muted)
+                                }
+                                Spacer(minLength: 8)
+                                VStack(alignment: .trailing, spacing: 3) {
+                                    Text("额度 \(moneyLabel(lim, hasValue: lim > 0))").font(.caption.weight(.medium)).foregroundStyle(Art.ink)
+                                    Text("余额 \(moneyLabel(bal, hasValue: true))").font(.caption2).foregroundStyle(Art.muted)
+                                }
+                            }
+                            .padding(11)
+                            .background(isCurrent ? Art.wash.opacity(0.45) : Art.canvas, in: RoundedRectangle(cornerRadius: 10))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .modifier(Panel(radius: 14))
+
             VStack(alignment: .leading, spacing: 13) {
                 HStack {
                     Text("报告基本信息与备注").font(.headline).foregroundStyle(Art.ink)
@@ -773,7 +936,7 @@ struct CreditReportView: View {
                 Text(store.fileURL.path)
                     .font(.caption2.monospaced()).foregroundStyle(Art.muted)
                     .textSelection(.enabled).lineLimit(2)
-                Text("每次修改前会自动备份到同目录 Credit Backups 文件夹（保留最近 10 份，当前已有 \(store.backupCount()) 份）。「隐藏金额」只作用于屏幕显示，导出备份文件仍包含完整数值，请妥善保管导出的文件。")
+                Text("全部历史期一起保存在同一个文件里；每次修改前会自动备份全部期数到同目录 Credit Backups 文件夹（保留最近 10 份，当前已有 \(store.backupCount()) 份）。「隐藏金额」只作用于屏幕显示，导出备份文件仍包含完整数值，请妥善保管导出的文件。")
                     .font(.caption2).foregroundStyle(Art.muted)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
@@ -882,8 +1045,7 @@ struct CreditReportView: View {
             guard response == .OK, let url = panel.url else { return }
             Task { @MainActor in
                 do {
-                    try store.importFile(from: url)
-                    feedback = "已从备份文件恢复征信数据（原数据已自动备份到 Credit Backups）。"
+                    feedback = try store.importFile(from: url)
                 } catch {
                     store.errorMessage = "导入失败：文件不是有效的征信备份 JSON（原数据未改动）。\(error.localizedDescription)"
                 }
