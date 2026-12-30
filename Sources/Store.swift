@@ -59,6 +59,7 @@ final class CardLibrary: ObservableObject {
     let previewMode: Bool
     private var loadFailed = false
     var canUseNAS: Bool { !previewMode && !loadFailed }
+    var creditStorageDirectory: URL { file.deletingLastPathComponent() }
     lazy var nasSync = NASSync(library: self, archive: NASArchive(
         folder: file.deletingLastPathComponent().appendingPathComponent("NAS Backups", isDirectory: true)))
     private var reminderChanges: AnyCancellable?

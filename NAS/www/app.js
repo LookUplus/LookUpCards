@@ -7,6 +7,7 @@ const icons = {
   cards:'M5 4h14q3 0 3 3v10q0 3-3 3H5q-3 0-3-3V7q0-3 3-3ZM2 9h20M6 15h3',
   ledger:'M4 21V11h3v10zm7 0V3h3v18zm7 0V7h3v14z',
   benefits:'M3 17h18l-2-3V9a7 7 0 0 0-14 0v5zM10 20a2 2 0 0 0 4 0',
+  mileage:'M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z',
   bank:'M2 9 12 3l10 6zM5 12v6m5-6v6m4-6v6m5-6v6M2 21h20',
   search:'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0zm-2 5 6 6',
   plus:'M12 4v16M4 12h16', before:'m15 5-7 7 7 7', after:'m9 5 7 7-7 7',
@@ -45,9 +46,10 @@ const categories = ['年费','消费达标','积分','出行','活动','还款',
 const tabs = {
   cards:{name:'卡片',title:'我的卡片',add:'添加卡片',hint:'搜索银行、卡片或尾号',filters:{all:'全部',credit:'信用卡',debit:'储蓄卡'}},
   ledger:{name:'流水',title:'大额流水',add:'记一笔',hint:'搜索收款对象、渠道或卡片',filters:{all:'全部',paid:'已刷',planned:'待刷'}},
-  benefits:{name:'权益',title:'权益与提醒',add:'添加权益',hint:'搜索权益、卡片或细则',filters:{pending:'待办',done:'已完成',all:'全部'}}
+  benefits:{name:'权益',title:'权益与提醒',add:'添加权益',hint:'搜索权益、卡片或细则',filters:{pending:'待办',done:'已完成',all:'全部'}},
+  mileage:{name:'里程',title:'里程测算',add:'',hint:'搜索方案名称或备注',filters:{repay:'里程回本',compare:'里程对比'}}
 };
-const filters = {cards:'all',ledger:'all',benefits:'pending'};
+const filters = {cards:'all',ledger:'all',benefits:'pending',mileage:'repay'};
 const dateOffset = 978307200; // Foundation Date, 2001-01-01 00:00:00 UTC.
 const chinaDate = seconds => new Date((seconds + dateOffset + 28800) * 1000).toISOString();
 const isoDay = seconds => chinaDate(seconds).slice(0,10);
@@ -213,8 +215,117 @@ function monthPicker() {
     <button aria-label="下个月" data-step="1">${icon('after')}</button>
     </div><div class="summary" id="totals"></div>`;
 }
+
+const calcInput = {ratio:10, fee:0.38, hasFee:false, annualFee:480, trips:4, miles:12000, ticket:900, value:600};
+function calcFinite(v, fallback = NaN) {
+  if (v === '' || v === null || v === undefined) return fallback;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
+const yuanText = n => '¥' + (Math.round(calcFinite(n, 0) * 100) / 100).toLocaleString('zh-CN', {maximumFractionDigits: 2});
+const calcValText = v => String(Math.round(calcFinite(v, 0) * 10000) / 10000);
+
+function calcRangeRow(key, label, min, max, step, presets = [], suffix = '') {
+  const val = calcInput[key];
+  const chips = presets.map(p => `<button type="button" data-calc-preset="${key}" data-value="${p}" aria-pressed="${Number(val) === p}">${p}</button>`).join('');
+  return `<div class="calc-field">
+    <div class="split calc-label"><span>${escapeHTML(label)}</span><span class="calc-input-wrap"><input type="number" inputmode="decimal" data-calc="${key}" min="${min}" max="${max * 10}" step="${step}" value="${escapeHTML(calcValText(val))}" aria-label="${escapeHTML(label)}数值"><span class="small">${escapeHTML(suffix)}</span></span></div>
+    <input type="range" data-calc="${key}" min="${min}" max="${max}" step="${step}" value="${escapeHTML(calcValText(val))}" aria-label="${escapeHTML(label)}滑块">
+    ${chips ? `<div class="calc-chips">${chips}</div>` : ''}
+  </div>`;
+}
+
+function calcResultHTML() {
+  const ratio = calcFinite(calcInput.ratio), fee = calcFinite(calcInput.fee);
+  const miles = Math.round(calcFinite(calcInput.miles, 0));
+  const annualFee = calcFinite(calcInput.annualFee, 0), trips = Math.floor(calcFinite(calcInput.trips, 0));
+  const ticket = calcFinite(calcInput.ticket), value = calcFinite(calcInput.value);
+  const invalid = !(ratio > 0) || !(fee >= 0) || !(miles > 0) || !(ticket >= 0) || !(value >= 0) || (calcInput.hasFee && (annualFee < 0 || !(trips >= 1)));
+  if (invalid) {
+    return `<div class="panel"><span class="chip warm">参数待完善</span><p class="hint">累积比例与所需里程需大于 0；选择刚性年费后，年费不小于 0 且每年出票张数至少为 1。</p></div>`;
+  }
+  const spend = miles * ratio;
+  const feeCost = spend * fee / 100;
+  const annualShare = calcInput.hasFee ? annualFee / trips : 0;
+  const total = feeCost + annualShare;
+  const per10k = total / miles * 10000;
+  const estValue = miles * value / 10000;
+  const estDiff = estValue - total;
+  const diff = ticket - total;
+  const verdict = Math.abs(diff) < 0.005 ? 'tie' : (diff < 0 ? 'cash' : 'miles');
+  const verdictText = verdict === 'cash' ? `当前正价下，现金买票更划算（省 ${yuanText(Math.abs(diff))}）` :
+    verdict === 'miles' ? `当前正价下，换里程票更划算（省 ${yuanText(Math.abs(diff))}）` : '当前正价与资金成本刚好打平';
+  const verdictClass = verdict === 'cash' ? 'chip' : verdict === 'miles' ? 'chip done' : 'chip warm';
+  const perMile = (value / 10000).toFixed(4).replace(/0+$/, '').replace(/\.$/, '') || '0';
+  return `<div class="panel calc-hero" id="calc-summary">
+      <div class="small">临界正价票（里程票资金总成本）</div>
+      <div class="calc-big" id="calc-threshold">${yuanText(total)}</div>
+      <div class="sub">手续费 ${yuanText(feeCost)} ＋ 年费摊 ${yuanText(annualShare)}</div>
+      <div class="calc-rule"><span>票价 &lt; ${yuanText(total)}：现金买划算</span><span>票价 &gt; ${yuanText(total)}：换里程划算</span></div>
+      <div id="calc-verdict"><span class="${verdictClass}">${escapeHTML(verdictText)}</span></div>
+    </div>
+    <div class="panel">
+      <div class="calc-metrics">
+        <div><span class="small">攒里程需消费</span><strong>${yuanText(spend)}</strong></div>
+        <div><span class="small">手续费成本</span><strong>${yuanText(feeCost)}</strong></div>
+        <div><span class="small">刚性年费摊</span><strong>${yuanText(annualShare)}</strong></div>
+        <div><span class="small">每万里程成本</span><strong>${yuanText(per10k)}</strong></div>
+      </div>
+    </div>
+    <div class="panel">
+      <strong>里程估值参考（独立口径）</strong>
+      <div class="calc-metrics">
+        <div><span class="small">这批里程估值价值</span><strong>${yuanText(estValue)}</strong></div>
+        <div><span class="small">估值 − 资金成本</span><strong class="${estDiff >= 0 ? 'pos' : 'neg'}">${estDiff >= 0 ? '+' : '−'}${yuanText(Math.abs(estDiff))}</strong></div>
+      </div>
+      <p class="hint">估值每里程约 ¥${perMile}；估值不与临界票价重复相加，不计税费、不抵扣现金票返里程。当前正价 ${yuanText(ticket)}，对比请保持单程/往返口径一致。</p>
+    </div>`;
+}
+
+function mileageCompareHTML() {
+  const feeDetail = `<div class="calc-fee-box">${calcRangeRow('annualFee', '刚性年费金额（元/年）', 0, 3000, 10, [360, 480, 800, 1200], '元')}${calcRangeRow('trips', '每年用它出里程票张数', 1, 20, 1, [1, 2, 4, 6], '张')}</div>`;
+  return `<div class="panel">
+      <strong>买票还是换里程 · 实时联动参数</strong>
+      ${calcRangeRow('ratio', '累积比例（每 X 元积 1 里程）', 1, 50, 0.5, [5, 8, 10, 12, 15, 25], '元/里程')}
+      ${calcRangeRow('fee', '刷卡手续费率（%）', 0, 3, 0.01, [0, 0.38, 0.4, 0.5, 0.6, 1], '%')}
+      <label class="check"><input type="checkbox" data-calc-check="hasFee" ${calcInput.hasFee ? 'checked' : ''}>有刚性年费（计入每张里程票分摊）</label>
+      ${feeDetail.replace('class="calc-fee-box"', `class="calc-fee-box" ${calcInput.hasFee ? '' : 'hidden'}`)}
+      ${calcRangeRow('miles', '所需里程', 1000, 200000, 500, [6000, 12000, 25000, 50000], '里程')}
+      ${calcRangeRow('ticket', '航司正价票价格', 0, 30000, 50, [500, 800, 1200, 2000, 3500], '元')}
+      ${calcRangeRow('value', '里程估值（元 / 万里程）', 100, 2000, 10, [400, 500, 600, 800, 900], '元/万')}
+    </div>
+    <div id="calc-result" class="calc-result">${calcResultHTML()}</div>`;
+}
+
+function mileageRepayRows() {
+  const mc = archive.mileageComparison;
+  const plans = (mc?.plans ?? []).filter(p => matches(p.title, p.bank, p.notes));
+  const note = `<div class="panel"><strong>回本方案（与 Mac 同步）</strong><p class="hint">按预计年消费与积分估值测算卡组合回本；精算、图表与方案编辑在 Mac 的「里程测算 → 里程回本」完成。手机端展示同步过来的方案参数，保存其他手机修改时原样保留这些方案。</p></div>`;
+  if (!mc || !(mc.plans ?? []).length) {
+    return note + empty('还没有同步过来的回本方案', '在 Mac「里程测算 → 里程回本」添加方案并开启 NAS 同步后，这里会显示方案摘要。也可切到上方「里程对比」直接算临界正价票。');
+  }
+  const header = `<div class="summary"><div class="split"><span>预计年消费<br><strong>${yuanText(mc.annualSpend ?? 0)}</strong></span><span>测算上限<br><strong>${yuanText(mc.maximumSpend ?? 0)}</strong></span><span>方案数<br><strong>${(mc.plans ?? []).length} 套</strong></span></div></div>`;
+  if (!plans.length) return note + header + empty('没有匹配的方案', '换个关键词试试。');
+  return note + header + `<div class="calc-list">${plans.map(p => {
+    const fee = p.annualFee || {}, red = p.redemption || {};
+    const feeParts = [fee.method, Number(fee.cash) > 0 ? yuanText(fee.cash) : '', Number(fee.spend) > 0 ? '消费满 ' + yuanText(fee.spend) : ''].filter(Boolean);
+    const bits = [p.bank, ...feeParts,
+      Number(red.pointsPerMile) > 0 ? number(Number(red.pointsPerMile)) + ' : 1 兑里程' : '',
+      Number(p.paymentFeePercent) > 0 ? '手续费 ' + p.paymentFeePercent + '%' : ''].filter(Boolean);
+    return `<div class="panel">
+      <div class="split"><strong>${escapeHTML(p.title || '未命名方案')}</strong><span class="chip">${number(Number(p.valuePerTenThousand) || 0)} 元/万</span></div>
+      <div class="sub">${escapeHTML(bits.join(' · '))}</div>
+      ${p.notes ? `<p class="hint note">${escapeHTML(p.notes)}</p>` : ''}
+    </div>`;
+  }).join('')}</div>`;
+}
+
+function mileageRows() {
+  return filters.mileage === 'compare' ? mileageCompareHTML() : mileageRepayRows();
+}
+
 function renderRows() {
-  $('#rows').innerHTML = {cards:cardRows,ledger:ledgerRows,benefits:benefitRows}[tab]();
+  $('#rows').innerHTML = {cards:cardRows,ledger:ledgerRows,benefits:benefitRows,mileage:mileageRows}[tab]();
   if (tab==='cards') showArtwork();
 }
 function render() {
@@ -223,6 +334,8 @@ function render() {
   $('#loading').hidden = true;
   $('#heading').textContent = tabs[tab].title;
   $('#add').innerHTML = icon('plus')+tabs[tab].add;
+  $('#add').hidden = tab==='mileage';
+  $('#searchbox').hidden = tab==='mileage' && filters.mileage==='compare';
   $('#tools').innerHTML = (tab==='ledger'?monthPicker():'') +
     '<div class="segments">'+Object.entries(tabs[tab].filters).map(([key,title]) =>
       `<button data-filter="${key}" aria-pressed="${filters[tab]===key}">${title}</button>`).join('')+'</div>';
@@ -421,6 +534,7 @@ function applyBenefit(b) {
 }
 
 function openEditor(id) {
+  if (tab==='mileage') return;
   if (tab==='ledger' && !archive.cards.length && !id) {
     tab='cards'; query.value=''; render(); notice('先添加卡片，再记一笔'); return;
   }
@@ -722,12 +836,45 @@ query.addEventListener('focus',syncKeyboard);
 query.addEventListener('blur',()=>document.body.removeAttribute('data-keyboard'));
 $('#lens').innerHTML=icon('search');
 $('#sync').onclick=()=>{ protection($('#protection').hidden); refresh() };
-$('#add').onclick=()=>openEditor();
+$('#add').onclick=()=>{ if (tab!=='mileage') openEditor(); };
 $('#cancel').onclick=()=>{ if (!saving) { closeEditor(); if (!$("#page").hidden) render(); refresh() } };
 dialog.oncancel=e=>{ e.preventDefault(); $('#cancel').click() };
+function syncCalcInputs(key, source) {
+  for (const el of document.querySelectorAll('input[data-calc]')) {
+    if (el.dataset.calc === key && el !== source) el.value = calcValText(calcInput[key]);
+  }
+  for (const btn of document.querySelectorAll('[data-calc-preset]')) {
+    if (btn.dataset.calcPreset === key) btn.setAttribute('aria-pressed', String(Number(btn.dataset.value) === Number(calcInput[key])));
+  }
+}
+function refreshCalcResult() {
+  const box = $('#calc-result');
+  if (box && tab === 'mileage' && filters.mileage === 'compare') box.innerHTML = calcResultHTML();
+}
 $('#rows').onclick=e=>{
+  const preset = e.target.closest('[data-calc-preset]');
+  if (preset) {
+    calcInput[preset.dataset.calcPreset] = Number(preset.dataset.value);
+    syncCalcInputs(preset.dataset.calcPreset, null);
+    refreshCalcResult();
+    return;
+  }
   const node=e.target.closest('[data-open]');
   if (node) openEditor(node.dataset.open);
+};
+$('#rows').oninput=e=>{
+  const key = e.target.dataset?.calc;
+  if (!key || !(key in calcInput)) return;
+  const n = calcFinite(e.target.value, NaN);
+  calcInput[key] = Number.isFinite(n) ? n : e.target.value;
+  syncCalcInputs(key, e.target);
+  refreshCalcResult();
+};
+$('#rows').onchange=e=>{
+  const key = e.target.dataset?.calcCheck;
+  if (!key || !(key in calcInput)) return;
+  calcInput[key] = Boolean(e.target.checked);
+  renderRows();
 };
 $('nav').onclick=e=>{
   const node=e.target.closest('[data-tab]');

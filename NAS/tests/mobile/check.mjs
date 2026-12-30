@@ -196,7 +196,7 @@ async function checkDock(label, {position, long=false, keyboard=false, safeBotto
   assert.equal(state.horizontalOverflow,0,reason);
   if (keyboard) return; // The virtual keyboard may legitimately hide navigation.
   assert.equal(state.documentTop,0,reason);
-  assert.equal(state.hittable,3,reason);
+  assert.equal(state.hittable,4,reason);
   assert(state.top>=0 && state.bottom<=state.height+1 && state.height-state.bottom<=safeBottom+28,reason);
   assert(state.height-state.bottom>=safeBottom-1,reason);
   assert(state.rightGap>=safeRight-1 && state.contentGap>=safeRight-1,reason);
@@ -457,6 +457,74 @@ async function recoveryChecks() {
   console.log('PASS · worker denied/offline paths, retry, cold login timeout, resume and no cached records');
 }
 
+
+async function mileageChecks() {
+  await viewport(390,false,844);
+  assert.equal(await js('document.querySelectorAll("nav [data-tab]").length'),4);
+  doc.mileageComparison = {
+    annualSpend:120000, maximumSpend:600000,
+    plans:[{
+      id:crypto.randomUUID().toUpperCase(), title:'示例里程回本方案', bank:'示例银行',
+      valuePerTenThousand:600, paymentFeePercent:0.38,
+      annualFee:{method:'刚性年费',cash:480,spend:0,points:0,copay:0,purchaseTarget:0,expectedPurchases:0},
+      redemption:{tiered:false,pointsPerMile:10,firstLimit:0,thresholdUnit:'里程',laterPointsPerMile:10,annualMileLimit:10000,step:1}
+    }]
+  };
+  revision++;
+  await click('[data-tab=mileage]');
+  await js('window.dispatchEvent(new Event("online"))');
+  await until('document.querySelector("#heading").textContent==="里程测算" && document.querySelector("#rows").innerText.includes("示例里程回本方案")');
+  assert.equal(await js('document.querySelector("#add").hidden'),true,'mileage hides add');
+  assert.match(await js('document.querySelector("#rows").innerText'),/¥120,000/);
+
+  await click('[data-filter=compare]');
+  await until('!!document.querySelector("#calc-threshold")');
+  assert.equal(await js('document.querySelector("#searchbox").hidden'),true,'search hidden in compare');
+  assert.equal(await js('document.querySelector("#calc-threshold").textContent'),'¥456');
+  assert.match(await js('document.querySelector("#calc-verdict").textContent'),/换里程票更划算/);
+
+  const postsBeforeCalc = posts;
+  await js(`(()=>{const el=document.querySelector('input[type=number][data-calc="ticket"]');el.value='300';el.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+  assert.equal(await js('document.querySelector("#calc-threshold").textContent'),'¥456');
+  assert.match(await js('document.querySelector("#calc-verdict").textContent'),/现金买票更划算（省 ¥156）/);
+
+  await click('[data-calc-preset="fee"][data-value="0"]');
+  assert.equal(await js('document.querySelector("#calc-threshold").textContent'),'¥0');
+  await click('[data-calc-preset="fee"][data-value="0.4"]');
+  assert.equal(await js('document.querySelector("#calc-threshold").textContent'),'¥480');
+
+  await click('[data-calc-check="hasFee"]');
+  await until('!document.querySelector(".calc-fee-box").hidden');
+  assert.equal(await js('document.querySelector("#calc-threshold").textContent'),'¥600');
+
+  await js(`(()=>{const el=document.querySelector('input[type=number][data-calc="value"]');el.value='900';el.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+  assert.equal(await js('document.querySelector("#calc-threshold").textContent'),'¥600','valuation must not alter critical price');
+
+  await click('[data-calc-check="hasFee"]');
+  assert.equal(await js('document.querySelector("#calc-threshold").textContent'),'¥480');
+
+  await wait(150);
+  assert.equal(posts,postsBeforeCalc,'calculator must not POST to NAS');
+  assert.equal(await js('localStorage.length'),0,'calculator must not use localStorage');
+
+  for (const [w,d,h] of [[320,false,568],[390,true,724],[844,true,390],[390,false,844]]) {
+    await viewport(w,d,h);
+    await layout('mileage calc '+w+'x'+h);
+    await checkDock('mileage calc '+w+'x'+h);
+  }
+
+  for (let i=1;i<=12;i++) {
+    doc.mileageComparison.plans.push({...doc.mileageComparison.plans[0],id:crypto.randomUUID().toUpperCase(),title:'示例回本方案 '+i});
+  }
+  revision++;
+  await click('[data-filter=repay]');
+  await js('window.dispatchEvent(new Event("online"))');
+  await until('document.querySelector("#rows").innerText.includes("示例回本方案 12")');
+  await checkDock('mileage repay top');
+  await viewport(390,false,844);
+  await click('[data-tab=cards]');
+}
+
 const timer = setTimeout(() => chrome.kill(), 100000);
 try {
   const target = await cdp('Target.createTarget',{url:'about:blank'});
@@ -588,9 +656,10 @@ try {
   assert.equal(doc.benefits[0].details,'核对后编辑');
   assert.equal(doc.bankProfiles[0].notes,'不应丢失');
   await navigationChecks();
+  await mileageChecks();
   await recoveryChecks();
   assert.deepEqual(errors,[]);
-  console.log('PASS · cards, artwork and fallbacks, ledger, benefits, protected suffix and Apple links, revision conflicts, retry, auth, narrow layouts, light/dark, long lists, bottom tabs, keyboard resize, rotation, asymmetric insets and page resume.');
+  console.log('PASS · cards, artwork and fallbacks, ledger, benefits, protected suffix and Apple links, revision conflicts, retry, auth, narrow layouts, light/dark, long lists, mileage calculator and repay sync, bottom tabs, keyboard resize, rotation, asymmetric insets and page resume.');
 } catch(error) {
   console.error(errors,await js('document.body.innerText.slice(-500)'));
   throw error;

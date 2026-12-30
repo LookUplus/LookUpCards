@@ -16,7 +16,8 @@ struct Regression {
         try await checkNAS(in: scratch)
         try await BillImportRegression.run(in: scratch)
         MileageCompareRegression.run()
-        print("通过：搜索与关联卡片、手机复核表单、消费进度、提醒同步、回本测算、NAS 同步和恢复、账单导入解析与撤销、里程对比计算与标准库。")
+        try CreditReportRegression.run()
+        print("通过：搜索与关联卡片、手机复核表单、消费进度、提醒同步、回本测算、NAS 同步和恢复、账单导入解析与撤销、里程对比计算与标准库、个人征信模型与本地存储。")
     }
 
     static func checkReceiptDates() {

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct MileageCompareView: View {
+    let embedded: Bool
     @State private var programs: [MileageAwardProgram]
     @State private var routes: [MileageSavedRoute]
     @State private var schemes: [MileageCompareScheme]
@@ -32,7 +33,8 @@ struct MileageCompareView: View {
     private static let programKey = "mileageCompare.programID"
     private static let roundTripKey = "mileageCompare.roundTrip"
 
-    init() {
+    init(embedded: Bool = false) {
+        self.embedded = embedded
         let loadedPrograms = MileageCompareStore.loadPrograms()
         let savedPID = UserDefaults.standard.string(forKey: Self.programKey) ?? ""
         let initialPID = loadedPrograms.contains(where: { $0.id == savedPID })
@@ -216,10 +218,12 @@ struct MileageCompareView: View {
 
     private var headingText: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text("里程对比").font(.system(size: 31, weight: .bold)).tracking(-0.6)
-                .foregroundStyle(Art.ink)
-                .accessibilityAddTraits(.isHeader)
-            Text("联动累积比例、刚性年费与手续费，快速比较正价现金买票与里程换票。")
+            if !embedded {
+                Text("里程对比").font(.system(size: 31, weight: .bold)).tracking(-0.6)
+                    .foregroundStyle(Art.ink)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            Text(embedded ? "拖动滑块调好参数，或从下方兑换标准表点选里程。" : "联动累积比例、刚性年费与手续费，快速比较正价现金买票与里程换票。")
                 .font(.subheadline).foregroundStyle(Art.muted)
         }
     }

@@ -17,6 +17,7 @@ enum MileageText {
 }
 
 struct MileageComparisonView: View {
+    var embedded = false
     @EnvironmentObject private var library: CardLibrary
     @State private var edit: MileagePlan?
     @State private var removing: MileagePlan?
@@ -101,12 +102,17 @@ struct MileageComparisonView: View {
         }
     }
 
-    private var heading: some View {
+    @ViewBuilder private var heading: some View {
+        if embedded {
+            Text("按预计年消费、积分估值与权益使用次数，比较各套组合的年净收益。")
+                .font(.subheadline).foregroundStyle(Art.muted)
+        } else {
         VStack(alignment: .leading, spacing: 5) {
             Text("里程回本").font(.system(size: 31, weight: .bold)).tracking(-0.6)
                 .accessibilityAddTraits(.isHeader)
             Text("按年比较里程、酒店积分和其他权益的估值与成本。")
                 .font(.subheadline).foregroundStyle(Art.muted)
+        }
         }
     }
 

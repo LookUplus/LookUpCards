@@ -182,14 +182,15 @@ private struct CardNetworkBadge: View {
 }
 
 enum WorkspacePage: Hashable {
-    case overview, cards, spending, mileage, mileageCompare, benefits, history, bank(String)
+    case overview, cards, spending, creditReport, mileage, mileageCompare, benefits, history, bank(String)
 
     var title: String {
         switch self {
-        case .overview: "权益概览"
+        case .overview: "权益总览"
         case .cards: "我的卡片"
         case .spending: "月度消费"
-        case .mileage: "里程回本"
+        case .creditReport: "个人征信"
+        case .mileage: "里程测算"
         case .mileageCompare: "里程对比"
         case .benefits: "权益与提醒"
         case .history: "已完成"
@@ -333,7 +334,7 @@ struct Dashboard: View {
                             .frame(maxWidth: .infinity, alignment: .top)
                     }
                     .scrollIndicators(.automatic)
-                    .id(showingSearch ? nil : Optional(page))
+                    .id(showingSearch ? "search-results" : hubScrollIdentity)
                     if let benefit = benefits.first(where: { $0.id == selectedBenefit }) {
                         Divider()
                         benefitInspector(benefit).frame(width: 330)
@@ -433,18 +434,16 @@ struct Dashboard: View {
                     .background(Art.coral, in: RoundedRectangle(cornerRadius: 12))
                 VStack(alignment: .leading, spacing: 2) {
                     Text("LookUp Cards").font(.system(size: 17, weight: .bold)).lineLimit(1)
-                    Text("信用卡权益").font(.system(size: 11)).foregroundStyle(Art.muted)
+                    Text("卡片 · 里程 · 征信").font(.system(size: 11)).foregroundStyle(Art.muted)
                 }
             }
             .padding(.horizontal, 17).padding(.top, 21).padding(.bottom, 23)
 
-            nav(.overview, icon: "rectangle.grid.2x2")
+            nav(.overview, icon: "rectangle.grid.2x2", count: upcoming.count)
             nav(.cards, icon: "creditcard", count: cards.count)
             nav(.spending, icon: "chart.bar.xaxis")
+            nav(.creditReport, icon: "person.text.rectangle")
             nav(.mileage, icon: "airplane")
-            nav(.mileageCompare, icon: "arrow.left.arrow.right")
-            nav(.benefits, icon: "bell", count: upcoming.count)
-            nav(.history, icon: "checkmark.circle")
             if !banks.isEmpty {
                 Rectangle().fill(Art.stroke).frame(height: 1)
                     .padding(.horizontal, 17).padding(.top, 14).padding(.bottom, 13)
@@ -498,8 +497,27 @@ struct Dashboard: View {
         .background(Art.sidebar)
     }
 
+    private func isSidebarSelected(_ destination: WorkspacePage) -> Bool {
+        switch destination {
+        case .overview: return [.overview, .benefits, .history].contains(page)
+        case .mileage: return [.mileage, .mileageCompare].contains(page)
+        default: return page == destination
+        }
+    }
+
+    private var hubScrollIdentity: String {
+        switch page {
+        case .overview, .benefits, .history: return "hub-benefits"
+        case .mileage, .mileageCompare: return "hub-mileage"
+        case .cards: return "page-cards"
+        case .spending: return "page-spending"
+        case .creditReport: return "page-credit"
+        case .bank(let bank): return "page-bank-\(bank)"
+        }
+    }
+
     private func nav(_ destination: WorkspacePage, icon: String, count: Int? = nil) -> some View {
-        let selected = page == destination && !showingSearch
+        let selected = isSidebarSelected(destination) && !showingSearch
         return Button { navigate(destination) } label: {
             HStack(spacing: 9) {
                 Group {
@@ -612,13 +630,11 @@ struct Dashboard: View {
             searchResults
         } else {
             switch page {
-            case .overview: overview
+            case .overview, .benefits, .history: benefitsHub
             case .cards: cardPage
             case .spending: SpendingView(month: $spendMonth, cardID: $spendCardID)
-            case .mileage: MileageComparisonView()
-            case .mileageCompare: MileageCompareView()
-            case .benefits: benefitPage(completed: false)
-            case .history: benefitPage(completed: true)
+            case .mileage, .mileageCompare: mileageHub
+            case .creditReport: CreditReportView(directory: library.creditStorageDirectory, previewMode: library.previewMode)
             case .bank(let bank): bankPage(bank)
             }
         }
@@ -649,9 +665,73 @@ struct Dashboard: View {
         }
     }
 
-    private var overview: some View {
+    private var benefitsSegmentIndex: Binding<Int> {
+        Binding(
+            get: {
+                switch page {
+                case .benefits: return 1
+                case .history: return 2
+                default: return 0
+                }
+            },
+            set: { index in
+                let target: WorkspacePage = index == 1 ? .benefits : (index == 2 ? .history : .overview)
+                if page != target { page = target }
+            }
+        )
+    }
+
+    private var benefitsHub: some View {
+        let tab = benefitsSegmentIndex.wrappedValue
+        let detail: String = switch tab {
+        case 1: "待办与提醒同步 · 点选条目在右侧查看或编辑"
+        case 2: "已完成的权益与提醒历史记录"
+        default: Date.now.formatted(.dateTime.locale(Locale(identifier: "zh_CN")).year().month().day().weekday(.wide))
+        }
+        return VStack(alignment: .leading, spacing: 18) {
+            header("权益总览", detail: detail)
+            HStack(spacing: 10) {
+                GlassSegments("权益视图", selection: benefitsSegmentIndex,
+                              options: [(0, "概览"), (1, "待办提醒"), (2, "已完成")])
+                Spacer(minLength: 8)
+                Button("添加权益或提醒", systemImage: "plus") { newBenefit() }
+                    .controlSize(.small).fixedSize().disabled(library.busy)
+            }
+            switch tab {
+            case 1: benefitPageBody(completed: false)
+            case 2: benefitPageBody(completed: true)
+            default: overviewBody
+            }
+        }
+    }
+
+    private var mileageSegmentIndex: Binding<Int> {
+        Binding(
+            get: { page == .mileageCompare ? 1 : 0 },
+            set: { page = ($0 == 1 ? .mileageCompare : .mileage) }
+        )
+    }
+
+    private var mileageHub: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("里程测算").font(.system(size: 31, weight: .bold)).tracking(-0.6)
+                    .accessibilityAddTraits(.isHeader)
+                Text("按年测算卡片组合回本，或快速对比正价现金买票与里程换票。")
+                    .font(.system(size: 13)).foregroundStyle(Art.muted)
+            }
+            GlassSegments("里程视图", selection: mileageSegmentIndex,
+                          options: [(0, "里程回本"), (1, "里程对比")])
+            if mileageSegmentIndex.wrappedValue == 1 {
+                MileageCompareView(embedded: true)
+            } else {
+                MileageComparisonView(embedded: true)
+            }
+        }
+    }
+
+    private var overviewBody: some View {
         VStack(alignment: .leading, spacing: 19) {
-            header("权益概览", detail: Date.now.formatted(.dateTime.locale(Locale(identifier: "zh_CN")).year().month().day().weekday(.wide)))
             if benefits.isEmpty && cards.isEmpty {
                 onboarding
             } else {
@@ -848,7 +928,7 @@ struct Dashboard: View {
         }
     }
 
-    private func benefitPage(completed: Bool) -> some View {
+    private func benefitPageBody(completed: Bool) -> some View {
         let showingMissing = !completed && reminderFilter == .missing
         let all = completed ? benefits.filter(\.isCompleted).sorted {
             ($0.source?.completionDate ?? $0.schedule.date ?? .distantPast) > ($1.source?.completionDate ?? $1.schedule.date ?? .distantPast)
@@ -863,7 +943,11 @@ struct Dashboard: View {
         }
         let shown = category.map { kind in filtered.filter { $0.category == kind } } ?? filtered
         return VStack(alignment: .leading, spacing: 17) {
-            header(completed ? "已完成" : "权益与提醒", detail: "\(shown.count) 条\(completed || showingMissing ? "记录" : "待办")")
+            HStack(spacing: 8) {
+                Text("\(shown.count) 条\(completed || showingMissing ? "记录" : "待办")")
+                    .font(.caption).foregroundStyle(Art.muted)
+                Spacer()
+            }
             HStack {
                 if !completed {
                     let filters = ReminderFilter.allCases.filter { $0 != .missing || showingMissing || !agenda.missingSources.isEmpty }
