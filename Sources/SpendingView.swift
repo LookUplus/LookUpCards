@@ -19,6 +19,7 @@ struct SpendingView: View {
     @State private var managingHiddenGoals = false
     @State private var shareShown = false
     @State private var receiptInboxShown = false
+    @State private var billImportShown = false
     @State private var lastCard: UUID?
     @State private var lastChannel = SpendChannel.wechat
 
@@ -125,6 +126,9 @@ struct SpendingView: View {
         .sheet(isPresented: $receiptInboxShown) {
             ReceiptInboxSheet(inbox: library.receiptInbox)
         }
+        .sheet(isPresented: $billImportShown) {
+            BillImportView().environmentObject(library)
+        }
         .sheet(isPresented: $editingMemoFilters) {
             SpendMemoFilterEditor(filters: memoFilters) { filters in
                 savedMemoFilters = try JSONEncoder().encode(filters)
@@ -156,6 +160,9 @@ struct SpendingView: View {
         HStack(spacing: 9) {
             Button("手机记账", systemImage: "iphone.and.arrow.forward") { receiptInboxShown = true }
                 .buttonStyle(.bordered)
+            Button("账单导入", systemImage: "envelope.badge") { billImportShown = true }
+                .buttonStyle(.bordered)
+                .disabled(creditCards.isEmpty)
             Button { entryEditor = .init() } label: {
                 Label("记大额", systemImage: "plus").font(.subheadline.weight(.semibold))
                     .foregroundStyle(Art.graphite).padding(.horizontal, 14).padding(.vertical, 8)
@@ -333,6 +340,12 @@ struct SpendingView: View {
                 }
             }
             Divider()
+            if BillImportPlanner.hasUndo() {
+                Button("撤销上次账单导入", systemImage: "arrow.uturn.backward.circle") {
+                    do { try BillImportPlanner.undo(library: library) }
+                    catch { library.error = error.localizedDescription }
+                }
+            }
             Button("管理隐藏活动", systemImage: "eye.slash") { managingHiddenGoals = true }
             Menu("悦卡生日月", systemImage: "birthday.cake") {
                 Picker("悦卡生日月", selection: Binding(get: { ledger.birthdayMonth }, set: changeBirthday)) {
