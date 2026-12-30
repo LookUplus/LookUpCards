@@ -47,8 +47,7 @@ struct SpendingView: View {
 
     var body: some View {
         let inActivityPeriod = SpendMonth.supported.contains(month)
-        let allGoals = inActivityPeriod && !ledgerShown
-            ? SpendCatalog(library: library.data, month: month).goals : []
+        let allGoals = SpendCatalog(library: library.data, month: month).goals
         let goals = allGoals.filter { goal in
             (group.map(goal.groups.contains) ?? true) && (cardID.map(goal.cardIDs.contains) ?? true)
         }
@@ -57,8 +56,11 @@ struct SpendingView: View {
             overview
             if !inActivityPeriod { historyLedgerBanner }
             filters
-            if ledgerShown || !inActivityPeriod { entries }
-            else if inActivityPeriod { goalList(goals) }
+            if ledgerShown { entries }
+            else {
+                if !inActivityPeriod { historyGoalsBanner }
+                goalList(goals)
+            }
         }
         .sheet(item: $entryEditor) { item in
             SpendEntryEditor(item: item, cards: creditCards, suggestedMonth: month,
@@ -305,7 +307,7 @@ struct SpendingView: View {
         if SpendMonth.supported.contains(month) {
             GlassSegments("视图", selection: $ledgerShown, options: [(false, "达标进度"), (true, "大额流水")])
         } else {
-            Text("历史账本").font(.subheadline.weight(.semibold)).foregroundStyle(Art.muted)
+            GlassSegments("视图", selection: $ledgerShown, options: [(false, "活动参考"), (true, "账本明细")])
         }
     }
 
@@ -372,7 +374,7 @@ struct SpendingView: View {
     private var historyBannerText: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("\(month.label) · 历史消费记录").font(.headline)
-            Text("按交易日汇总这个月已录的消费记录，自动达标跟踪从 \(SpendMonth.first.label) 开始。支持补记、筛选与分享，不会为历史月份生成月度核对提醒。")
+            Text("按交易日汇总这个月已录的消费。下方「活动参考」按当前模板试算该月活动权益进度，切「账本明细」查看逐笔流水。历史月份不生成月度核对提醒。")
                 .font(.caption).foregroundStyle(Art.muted).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -382,6 +384,20 @@ struct SpendingView: View {
             Button("导入账单记录", systemImage: "envelope.badge") { billImportShown = true }.buttonStyle(.bordered)
             Button("记一笔", systemImage: "plus") { entryEditor = .init() }.buttonStyle(.bordered).disabled(creditCards.isEmpty)
         }.fixedSize()
+    }
+
+    private var historyGoalsBanner: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "info.circle.fill").foregroundStyle(Art.warmInk).font(.title3)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("\(month.label) · 活动权益进度参考").font(.subheadline.weight(.semibold)).foregroundStyle(Art.ink)
+                Text("下方金额与笔数已按账本中已录的账单流水自动累计。部分银行活动按批次或季度调整规则，卡片采用当前参考模板估算，实际是否达标、报名与发奖以银行 App 当期记录为准。确认达标后可在目标卡上手填校准或在「权益与提醒」核对。")
+                    .font(.caption).foregroundStyle(Art.muted).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(Panel())
     }
 
     private var moreActions: some View {
