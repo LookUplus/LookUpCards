@@ -55,16 +55,10 @@ struct SpendingView: View {
         VStack(alignment: .leading, spacing: 22) {
             header
             overview
+            if !inActivityPeriod { historyLedgerBanner }
             filters
-            if ledgerShown { entries }
+            if ledgerShown || !inActivityPeriod { entries }
             else if inActivityPeriod { goalList(goals) }
-            else {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("历史流水").font(.headline)
-                    Text("这个月份在活动跟踪期之外。").foregroundStyle(Art.muted)
-                    Button("查看大额流水") { ledgerShown = true }
-                }.padding(18).frame(maxWidth: .infinity, alignment: .leading).modifier(Panel())
-            }
         }
         .sheet(item: $entryEditor) { item in
             SpendEntryEditor(item: item, cards: creditCards, suggestedMonth: month,
@@ -307,8 +301,12 @@ struct SpendingView: View {
         }
     }
 
-    private var viewPicker: some View {
-        GlassSegments("视图", selection: $ledgerShown, options: [(false, "达标进度"), (true, "大额流水")])
+    @ViewBuilder private var viewPicker: some View {
+        if SpendMonth.supported.contains(month) {
+            GlassSegments("视图", selection: $ledgerShown, options: [(false, "达标进度"), (true, "大额流水")])
+        } else {
+            Text("历史账本").font(.subheadline.weight(.semibold)).foregroundStyle(Art.muted)
+        }
     }
 
     private var groupPicker: some View {
@@ -323,6 +321,67 @@ struct SpendingView: View {
             Text("全部信用卡").tag(Optional<UUID>.none)
             ForEach(creditCards) { Text(cardLabel($0)).tag(Optional($0.id)) }
         }.labelsHidden().frame(minWidth: 112, maxWidth: 225)
+    }
+
+    private struct CardMonthSummary: Identifiable {
+        let id: String
+        let label: String
+        let detail: String
+        let amount: String
+    }
+
+    private var historyCardSummaries: [CardMonthSummary] {
+        let paid = monthEntries.filter(\.isPaid)
+        let byCard = Dictionary(grouping: paid) { $0.cardID }
+        return byCard.compactMap { (cid, list) -> CardMonthSummary? in
+            guard !list.isEmpty else { return nil }
+            let card = creditCards.first { $0.id == cid } ?? library.data.cards.first { $0.id == cid }
+            let base = card.map { "\(BankBrand.displayName(for: $0.bank)) · \(String($0.name.prefix(12)))" } ?? "未关联卡片"
+            let tail = card?.lastFour ?? ""
+            let label = [base, tail].filter { !$0.isEmpty }.joined(separator: " ")
+            return CardMonthSummary(id: cid?.uuidString ?? "none", label: label, detail: "\(list.count) 笔", amount: totals(list))
+        }.sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
+    }
+
+    private var historyLedgerBanner: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { historyBannerText; Spacer(minLength: 10); historyBannerButtons }
+                VStack(alignment: .leading, spacing: 10) { historyBannerText; historyBannerButtons }
+            }
+            if !historyCardSummaries.isEmpty {
+                Divider()
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 8) {
+                    ForEach(historyCardSummaries) { item in
+                        HStack(spacing: 8) {
+                            Text(item.label).font(.caption).lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text(item.detail).font(.caption2).foregroundStyle(Art.muted)
+                            Text(item.amount).font(.caption.weight(.semibold)).monospacedDigit()
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 8)
+                        .background(Art.canvas.opacity(0.7), in: RoundedRectangle(cornerRadius: 9))
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .modifier(Panel())
+    }
+
+    private var historyBannerText: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("\(month.label) · 历史消费记录").font(.headline)
+            Text("按交易日汇总这个月已录的消费记录，自动达标跟踪从 \(SpendMonth.first.label) 开始。支持补记、筛选与分享，不会为历史月份生成月度核对提醒。")
+                .font(.caption).foregroundStyle(Art.muted).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var historyBannerButtons: some View {
+        HStack(spacing: 8) {
+            Button("导入账单记录", systemImage: "envelope.badge") { billImportShown = true }.buttonStyle(.bordered)
+            Button("记一笔", systemImage: "plus") { entryEditor = .init() }.buttonStyle(.bordered).disabled(creditCards.isEmpty)
+        }.fixedSize()
     }
 
     private var moreActions: some View {

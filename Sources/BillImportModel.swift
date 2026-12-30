@@ -153,6 +153,13 @@ struct BillStatement: Identifiable, Equatable, Sendable {
         }
         return result
     }
+
+    func filteringRows(where predicate: (BillParsedRow) -> Bool) -> BillStatement {
+        BillStatement(id: id, messageKey: messageKey, mailID: mailID, bank: bank, subject: subject, receivedDate: receivedDate,
+                      cycleText: cycleText, dueText: dueText, cycleStart: cycleStart, cycleEnd: cycleEnd,
+                      rows: rows.filter(predicate), citicRows: citicRows, citicTotalDueCents: citicTotalDueCents,
+                      citicMinDueCents: citicMinDueCents, reconciliation: reconciliation, notice: notice)
+    }
 }
 
 struct BillMailItem: Equatable, Sendable, Identifiable {

@@ -330,6 +330,13 @@ struct SpendLedger: Codable, Equatable {
         var months = Set(SpendMonth.supported)
         months.insert(selection)
         for entry in entries { months.insert(SpendMonth(entry.date)) }
+        if let earliest = months.filter({ $0 < SpendMonth.first }).min() {
+            var cursor = earliest
+            while cursor < SpendMonth.first {
+                months.insert(cursor)
+                cursor = SpendMonth(SpendMonth.calendar.date(byAdding: .month, value: 1, to: cursor.interval.start)!)
+            }
+        }
         return months.sorted()
     }
 

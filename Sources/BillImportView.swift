@@ -31,6 +31,8 @@ struct BillImportView: View {
     @State private var resetMonthlyManual = true
     @State private var resetCrossPeriodManual = false
     @State private var includeInstallments = false
+    @State private var fromMonthID = ""
+    @State private var toMonthID = ""
 
     @State private var errorText: String?
     @State private var needsPermission = false
@@ -293,6 +295,28 @@ struct BillImportView: View {
                 }.pickerStyle(.segmented).labelsHidden().frame(width: 260)
             }
             .onChange(of: scope) { _, _ in recomputePlan() }
+            HStack(spacing: 8) {
+                Text("交易月份区间").font(.subheadline.weight(.medium))
+                Picker("", selection: $fromMonthID) {
+                    Text("起始不限").tag("")
+                    ForEach(transactionMonthOptions) { Text($0.label).tag($0.id) }
+                }.labelsHidden().frame(width: 124).onChange(of: fromMonthID) { _, _ in recomputePlan() }
+                Text("至").font(.caption).foregroundStyle(Art.muted)
+                Picker("", selection: $toMonthID) {
+                    Text("截止不限").tag("")
+                    ForEach(transactionMonthOptions) { Text($0.label).tag($0.id) }
+                }.labelsHidden().frame(width: 124).onChange(of: toMonthID) { _, _ in recomputePlan() }
+                Button("今年下半年（7–12 月）") { setSecondHalfRange() }
+                    .buttonStyle(.bordered).controlSize(.small)
+                if !fromMonthID.isEmpty || !toMonthID.isEmpty {
+                    Button("不限月份") {
+                        fromMonthID = ""
+                        toMonthID = ""
+                        recomputePlan()
+                    }.buttonStyle(.link).font(.caption)
+                }
+                Spacer()
+            }
             Toggle("月度目标以账单流水为准：清除相关目标当月的手填估算，改由导入流水累计（保留手填积分/已兑里程字段）", isOn: $resetMonthlyManual)
                 .font(.subheadline)
             Toggle("跨月/年度目标也清除手填估算（只有确认本年历史账单都已导入时才建议开启，否则保留基数防进度回落）", isOn: $resetCrossPeriodManual)
@@ -707,7 +731,7 @@ struct BillImportView: View {
                     let hkText = plan.hkdCents > 0 ? " ＋ \(SpendMoney.label(plan.hkdCents, .hkd))" : ""
                     Text("已勾选 \(plan.selectedCount) 笔 · 合计 \(SpendMoney.label(plan.cnyCents))\(hkText)")
                         .font(.subheadline.weight(.semibold)).monospacedDigit().foregroundStyle(Art.ink)
-                    Text("导入范围：\(scope.rawValue) · 搜索不影响范围 · 不改提醒完成状态")
+                    Text(monthRangeFooterNote)
                         .font(.caption2).foregroundStyle(Art.muted)
                 } else {
                     Text("尚未读取账单").font(.subheadline).foregroundStyle(Art.muted)
@@ -842,14 +866,59 @@ struct BillImportView: View {
 
     private var scopeStatementIDs: Set<String> { Set(scopeFilteredStatements.map(\.id)) }
 
+    private var transactionMonthOptions: [SpendMonth] {
+        let months = statements.flatMap { $0.rows.map { SpendMonth($0.transDate) } }
+        guard let lo = months.min(), let hi = months.max() else { return [] }
+        var out: [SpendMonth] = []
+        var cursor = lo
+        while cursor <= hi && out.count < 60 {
+            out.append(cursor)
+            cursor = cursor.nextMonth
+        }
+        return out
+    }
+
+    private var monthRangeFooterNote: String {
+        if fromMonthID.isEmpty && toMonthID.isEmpty {
+            return "导入范围：\(scope.rawValue) · 搜索不影响范围 · 不改提醒完成状态"
+        }
+        return "交易月 \(fromMonthID.isEmpty ? "最早" : fromMonthID) 至 \(toMonthID.isEmpty ? "最新" : toMonthID) · 已自动跳过此前已导入流水"
+    }
+
+    private func passesMonthRange(_ date: Date) -> Bool {
+        let m = SpendMonth(date)
+        if let from = SpendMonth.fromID(fromMonthID), m < from { return false }
+        if let to = SpendMonth.fromID(toMonthID), m > to { return false }
+        return true
+    }
+
     private func scopedCandidates() -> [BillCandidateRow] {
         let ids = scopeStatementIDs
-        return candidates.filter { ids.contains($0.statementID) }
+        return candidates.filter { ids.contains($0.statementID) && passesMonthRange($0.row.transDate) }
     }
 
     private func scopedStatements() -> [BillStatement] {
         let ids = scopeStatementIDs
-        return statements.filter { ids.contains($0.id) }
+        return statements.filter { ids.contains($0.id) }.map { st in st.filteringRows { passesMonthRange($0.transDate) } }
+    }
+
+    private func setSecondHalfRange() {
+        let year = SpendMonth.current.year
+        fromMonthID = String(format: "%04d.07", year)
+        toMonthID = String(format: "%04d.12", year)
+        scope = .all
+        for i in candidates.indices where !candidates[i].selected {
+            if candidates[i].canSelect, passesMonthRange(candidates[i].row.transDate), candidates[i].recommendedSelected(includeInstallments: includeInstallments) {
+                candidates[i].selected = true
+            }
+        }
+        recomputePlan()
+        var expand = Set<String>()
+        for st in visibleStatements {
+            if candidates.contains(where: { $0.statementID == st.id && $0.selected && $0.canSelect }) { expand.insert(st.id) }
+            if expand.count >= 5 { break }
+        }
+        expandedIDs = expand
     }
 
     private func recomputePlan() {

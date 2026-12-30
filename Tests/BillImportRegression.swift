@@ -138,8 +138,30 @@ enum BillImportRegression {
     @MainActor
     static func run(in scratch: URL) async throws {
         try checkMIMEAndHTML()
+        checkMonthRangeHelpers()
         let lib = checkBankFixtures()
         try await checkPlannerCommitUndo(library: lib, in: scratch)
+    }
+
+    static func checkMonthRangeHelpers() {
+        let july = SpendMonth(year: 2026, month: 7)
+        precondition(SpendMonth.fromID("2026.07") == july)
+        precondition(july.nextMonth.id == "2026.08")
+        precondition(SpendMonth.fromID("bad") == nil)
+        precondition(!SpendMonth.supported.contains(july))
+
+        let entry = SpendEntry(cardID: nil, amount: 1000, currency: .cny, date: july.date(day: 15), channel: .alipay)
+        let ledger = SpendLedger(entries: [entry])
+        let months = ledger.monthsForLedger(including: july).map(\.id)
+        let julIndex = months.firstIndex(of: "2026.07")
+        precondition(julIndex != nil)
+        let slice = Array(months[julIndex!..<min(months.count, julIndex! + 5)])
+        precondition(slice == ["2026.07", "2026.08", "2026.09", "2026.10", "2026.11"], "Consecutive history months not filled: \(slice)")
+
+        let cib = parseHTMLFixture(buildCIBHTML(), sender: "creditcard@message.cib.com.cn", subject: "兴业银行信用卡2026年12月电子账单")
+        let filtered = cib.filteringRows { $0.amountCents > 20_000 }
+        precondition(filtered.rows.count == 1 && filtered.id == cib.id && filtered.messageKey == cib.messageKey)
+        precondition(cib.rows.count == 3)
     }
 
     static func checkMIMEAndHTML() throws {

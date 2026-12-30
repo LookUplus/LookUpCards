@@ -1,5 +1,18 @@
 import Foundation
 
+extension SpendMonth {
+    static func fromID(_ id: String) -> SpendMonth? {
+        let parts = id.split(separator: ".")
+        guard parts.count == 2, let y = Int(parts[0]), let m = Int(parts[1]), (1...12).contains(m), y >= 2000 else { return nil }
+        return SpendMonth(year: y, month: m)
+    }
+
+    var nextMonth: SpendMonth {
+        let next = SpendMonth.calendar.date(byAdding: .month, value: 1, to: interval.start)!
+        return SpendMonth(next)
+    }
+}
+
 struct BillCandidateRow: Identifiable, Equatable, Sendable {
     let uid: String
     let statementID: String
