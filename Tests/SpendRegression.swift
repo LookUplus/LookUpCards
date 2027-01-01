@@ -3,6 +3,7 @@ import Foundation
 @MainActor
 func checkSpendRegression() throws {
     try checkWeeklyCutoff()
+    try checkCcb2027Rules()
     let december = SpendMonth(year: 2026, month: 12)
     let january = SpendMonth(year: 2027, month: 1)
     let historical = SpendMonth(year: 2026, month: 11)
@@ -162,4 +163,95 @@ private func checkWeeklyCutoff() throws {
     precondition(weekly(january).value("weeks") == 0)
     ledger.setCheckpoint(nil, for: key)
     precondition(weekly(december).value("weeks") == 2)
+}
+
+
+@MainActor
+private func checkCcb2027Rules() throws {
+    let dec = SpendMonth(year: 2026, month: 12)
+    let jan = SpendMonth(year: 2027, month: 1)
+    let feb = SpendMonth(year: 2027, month: 2)
+    let mar = SpendMonth(year: 2027, month: 3)
+    let mainCard = Card(name: "示例尊享白金", bank: "建设银行")
+    let suppCard = Card(name: "示例尊享白金附属卡", bank: "建设银行")
+    let cards = [mainCard, suppCard]
+    var ledger = SpendLedger()
+    func goal(_ id: String, in m: SpendMonth) -> SpendGoal {
+        SpendCatalog(library: Library(cards: cards, spending: ledger), month: m).goals.first { $0.id == id }!
+    }
+    func allIDs(in m: SpendMonth) -> Set<String> {
+        Set(SpendCatalog(library: Library(cards: cards, spending: ledger), month: m).availableGoals.map(\.id))
+    }
+    func add(_ day: Int, _ cents: Int64, _ ch: SpendChannel, supp: Bool = false, month: Int = 1) {
+        ledger.entries.append(SpendEntry(cardID: supp ? suppCard.id : mainCard.id, amount: cents,
+                                         currency: .cny, date: (month == 3 ? mar : jan).date(day: day), channel: ch))
+    }
+
+    precondition(allIDs(in: dec).contains("ccb-supplement"))
+    precondition(goal("ccb-coupon", in: dec).reward.contains("京东专区券"))
+    precondition(!allIDs(in: jan).contains("ccb-supplement"))
+    precondition(goal("ccb-daily", in: jan).status == .confirmed)
+    precondition(goal("ccb-weekly", in: jan).status == .confirmed)
+    precondition(goal("ccb-coupon", in: jan).status == .confirmed)
+    precondition(goal("ccb-daily", in: feb).status == .provisional)
+
+    let dailyJan = goal("ccb-daily", in: jan)
+    let weeklyJan = goal("ccb-weekly", in: jan)
+    let monthlyJan = goal("ccb-coupon", in: jan)
+    precondition(dailyJan.enrollmentKeys == weeklyJan.enrollmentKeys)
+    precondition(dailyJan.enrollmentKeys == monthlyJan.enrollmentKeys)
+    ledger.setEnrolled(true, for: monthlyJan.enrollmentKeys)
+    precondition(goal("ccb-daily", in: jan).enrolled && goal("ccb-weekly", in: jan).enrolled && goal("ccb-coupon", in: jan).enrolled)
+    precondition(goal("ccb-pack", in: jan).enrollmentKeys != dailyJan.enrollmentKeys)
+
+    // Non-seven channels count toward shiguang after Jan 2027, but never toward the 5x pack.
+    add(5, 1_600, .unionPay)              // 1/5 Tue: main card via UnionPay
+    add(5, 5_000, .cardPresent, supp: true) // supplementary physical card same day merges, daily cap once
+    add(5, 9_900, .unknown)               // unconfirmed channel excluded from automatic stats
+    precondition(goal("ccb-daily", in: jan).progress.value("purchases") == 1)
+    precondition(goal("ccb-weekly", in: jan).progress.value("weeks") == 0)
+    precondition(goal("ccb-coupon", in: jan).progress.value() == 6_600)
+    precondition(goal("ccb-pack", in: jan).progress.value() == 0)
+    // Week 1 (1/4-1/10): add a third purchase >=16 on another day so week total >= 200 and count >= 3.
+    add(7, 20_000, .applePay)
+    precondition(goal("ccb-weekly", in: jan).progress.value("weeks") == 1)
+    precondition(goal("ccb-coupon", in: jan).progress.value("purchases") == 3)
+    precondition(goal("ccb-coupon", in: jan).progress.value() == 26_600)
+
+    // 1/1-1/3 are outside January's four weekly periods but count toward monthly.
+    add(1, 3_000, .wechat)
+    add(3, 30_000, .wechat)
+    precondition(goal("ccb-weekly", in: jan).progress.value("weeks") == 1)
+    precondition(goal("ccb-coupon", in: jan).progress.value() == 59_600)
+
+    // 1/16 is both Saturday and 16th: counts once as bonus day; monthly tiers require both 3 purchases and 5,000 yuan.
+    precondition(goal("ccb-daily", in: jan).meters.last?.target == 7)
+    add(16, 500_000, .unionPay)
+    precondition(goal("ccb-daily", in: jan).progress.value("bonusDays") == 1)
+    precondition(goal("ccb-coupon", in: jan).unlockedTiers == ["10,000 龙积分"])
+
+    // Exact 5,000 / 3-purchase boundary checks on a clean ledger.
+    var edgeLedger = SpendLedger()
+    func edgeMonthly() -> SpendGoal {
+        SpendCatalog(library: Library(cards: cards, spending: edgeLedger), month: jan).goals.first { $0.id == "ccb-coupon" }!
+    }
+    edgeLedger.entries.append(SpendEntry(cardID: mainCard.id, amount: 500_000, currency: .cny, date: jan.date(day: 4), channel: .wechat))
+    precondition(edgeMonthly().unlockedTiers.isEmpty)
+    edgeLedger.entries.append(SpendEntry(cardID: mainCard.id, amount: 100_000, currency: .cny, date: jan.date(day: 8), channel: .wechat))
+    precondition(edgeMonthly().unlockedTiers.isEmpty) // only 2 purchases though >= 5,000 yuan
+    edgeLedger.entries.append(SpendEntry(cardID: mainCard.id, amount: 1, currency: .cny, date: jan.date(day: 9), channel: .wechat))
+    precondition(edgeMonthly().progress.value("purchases") == 3 && edgeMonthly().unlockedTiers == ["10,000 龙积分"])
+
+    // March 2027: Mondays are 3/1, 3/8, 3/15, 3/22, 3/29; 3/29-4/4 ends outside March so March has 4 activity weeks.
+    let weeklyMar = goal("ccb-weekly", in: mar)
+    precondition(weeklyMar.progress.fields[0].id == "weeks")
+    precondition(weeklyMar.meters.first?.target == 4)
+    add(29, 100_000, .wechat, month: 3)
+    add(30, 100_000, .wechat, month: 3)
+    add(31, 100_000, .wechat, month: 3)
+    precondition(goal("ccb-weekly", in: mar).progress.value("weeks") == 0)
+    add(22, 100_000, .wechat, month: 3)
+    add(23, 100_000, .wechat, month: 3)
+    add(24, 100_000, .wechat, month: 3)
+    precondition(goal("ccb-weekly", in: mar).progress.value("weeks") == 1)
 }

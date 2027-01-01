@@ -213,6 +213,10 @@ struct SpendCatalog {
     }
 
     private func ccbGoals() -> [SpendGoal] {
+        month.year >= 2027 ? ccbGoals2027() : ccbGoals2026()
+    }
+
+    private func ccbGoals2026() -> [SpendGoal] {
         let bank = cards("建设银行")
         let supplementary = bank.filter { $0.name.contains("附属") || $0.name.contains("附卡") }
         let fast = transactions(bank, SpendChannel.seven)
@@ -307,6 +311,113 @@ struct SpendCatalog {
                  rule: "口径｜合并估算每月合格微信计分交易。\n叠加｜可与符合条件的活动奖励同时累计。\n核对｜支付宝宝藏特权的开通资格和上限以个人活动页为准。",
                  status: renewal, source: "https://insurance3.ccb.com/cn/creditcard/apply/new_mobile-beta/index.html?Rcmd_InsID=IC1001499&cardId=20230511_1683785889",
                  meters: [amount("合格微信消费", wx.value(wholeYuan: true), 10000)], plan: "约 ¥10,000 微信")
+        ]
+    }
+
+    private func ccbGoals2027() -> [SpendGoal] {
+        let bank = cards("建设银行")
+        let openChannels = Self.all.subtracting([.unknown])
+        let monthEntries = transactions(bank, openChannels)
+        let calendar = SpendMonth.calendar
+        let eligibleDays = Set(monthEntries.filter { $0.hasExactDate && $0.amount >= 1600 }.map { calendar.startOfDay(for: $0.date) })
+        let doubleDays = month.days.filter {
+            [6, 16, 26].contains(calendar.component(.day, from: $0)) || calendar.component(.weekday, from: $0) == 7
+        }
+        let doubleLabels = doubleDays.map {
+            "\(calendar.component(.month, from: $0))/\(calendar.component(.day, from: $0))"
+        }.joined(separator: "、")
+        let weekStarts = month.days.filter { date in
+            guard calendar.component(.weekday, from: date) == 2,
+                  let lastDay = calendar.date(byAdding: .day, value: 6, to: date) else { return false }
+            return calendar.component(.year, from: lastDay) == month.year &&
+                calendar.component(.month, from: lastDay) == month.month
+        }
+        let weeklyRange = weekStarts.first.map { first -> DateInterval in
+            let last = weekStarts.last!
+            return DateInterval(start: first, end: calendar.date(byAdding: .day, value: 7, to: last)!)
+        }
+        let weeklyEntries = weeklyRange.map { transactions(bank, openChannels, interval: $0) } ?? []
+        let weeks = weekStarts.map { start in
+            let end = calendar.date(byAdding: .day, value: 7, to: start)!
+            return weeklyEntries.filter { $0.hasExactDate && start <= $0.date && $0.date < end }
+        }
+        let qualifiedWeekDates = weeks.compactMap { entries -> Date? in
+            var cents: Int64 = 0
+            for (index, entry) in entries.sorted(by: { $0.date < $1.date }).enumerated() {
+                cents += entry.actualAmount
+                if index >= 2 && cents >= 20_000 { return entry.date }
+            }
+            return nil
+        }
+        let weekLabels = weekStarts.map { date -> String in
+            let end = calendar.date(byAdding: .day, value: 6, to: date)!
+            return "\(calendar.component(.month, from: date))/\(calendar.component(.day, from: date))–\(calendar.component(.month, from: end))/\(calendar.component(.day, from: end))"
+        }.joined(separator: "、")
+        let janConfirmed = month.year == 2027 && month.month == 1
+        let shiguangStatus: SpendStatus = janConfirmed ? .confirmed : .provisional
+        let periodNote = janConfirmed
+            ? "适用期｜2027/1/1–1/31，已按 1 月官方细则核对（核对日 2027-01-01）。"
+            : "适用期｜按 2027 年 1 月官方细则预排，当月门槛、名额与是否延续以建行 App 当期页为准。"
+        let officialDetail = "https://mobile.ccb.com/e_report/MerchantDiscount/activity/activity_d.html?DcCp_Avy_ID=YHHD2026121527701&intent=1"
+        let jfHelp = "https://jf.ccb.com/exchangecenter/help/index.jhtml?pid=p22"
+        let baseRules = "报名｜主卡每月在中国建设银行手机银行 App 搜「时光好礼」（或 信用卡→最新优惠→更多→龙卡信用卡时光好礼）报名一次，四项共用一次报名；主附卡消费合并计算，附卡无需单独报名，未在活动期间报名不可补加。\n渠道｜1 月起活动消费不限制渠道（含微信/支付宝等快捷、云闪付、Apple Pay、实体刷卡等；「渠道待核对」需先确认渠道）。剔除预授权、消费/账单/现金分期、现金转出、取现、年费及手续费/利息/违约金、退款退货金额；以建行账单「交易时间」与金额为准。App 无法获知银行侧报名日，日奖进度按全月流水估算，未报名前日期以银行页为准。\n"
+        let daily = progress("ccb-daily",
+                             .occurrences("单笔满 ¥16（每天计 1 笔）", eligibleDays.sorted(),
+                                          id: "purchases", unit: .purchases, maximum: month.days.count),
+                             .occurrences("其中逢 6 或周六达标天数", doubleDays.filter(eligibleDays.contains),
+                                          id: "bonusDays", unit: .days, maximum: doubleDays.count))
+        let bonusCount = Int(daily.value("bonusDays"))
+        let dailyCount = max(Int(daily.value("purchases")), bonusCount)
+        let maxDailyPoints = month.days.count * 100 + doubleDays.count * 100
+        let weekly = progress("ccb-weekly",
+                              .occurrences("已达标周数", qualifiedWeekDates, id: "weeks", unit: .weeks,
+                                           maximum: weekStarts.count), interval: weeklyRange)
+        let monthly = progress("ccb-coupon", .purchases("合格笔数", monthEntries), .amount("合格消费", monthEntries))
+        let monthlySpend = monthly.value()
+        let monthlyCount = Int(monthly.value("purchases"))
+        let pack = progress("ccb-pack", .amount("合格网购", transactions(bank, SpendChannel.seven)))
+        let wx = progress("ccb-wechat-base", .amount("合格微信消费", transactions(bank, [.wechat])))
+        let treasure = progress("ccb-alipay-treasure", .entered("开通后合格支付宝消费", id: "amount", unit: .money(.cny)))
+        let packRuleCommon = "有效期｜订购成功后次月 1 日生效、有效期一个自然月、到期不自动续订；每月 16 日查看订购的是次月包。请核对个人订单的生效月份。\n达标｜近期规则为七渠道合格消费额外 5 分/元、月上限 50,000 分（约 ¥10,000 拿满）。\n渠道｜仅限微信财付通、支付宝、京东、美团、抖音、拼多多、携程七渠道快捷支付，渠道内跳云闪付不计；注意这与时光好礼 1 月「不限渠道」不同（七渠道消费可同时计入两边）。\n叠加｜微信财付通 1 倍、五渠道各 1 万及宝藏特权 2026 期已于 12/31 到期，2027 未确认续期前不要按「1 万元合计 6 万分」预算。\n核对｜2027 各月售价（近期 36.9 元）与名额以建行 App「增值礼遇 → 积分刷刷乐」当期页为准。"
+        let packPersonal = ""
+        return [
+            goal(daily, "时光好礼 · 日日积与逢 6", cards: bank, channels: openChannels,
+                 reward: "日日积 100 分／天，逢 6 或周六再加 100 分（当月满算至高 \(maxDailyPoints.formatted()) 分）",
+                 rule: periodNote + "\n" + baseRules + "达标｜日日积自报名之日起（不早于当月 1 日）每天一笔满 ¥16 得 100 分，每户每日 1 次；逢 6（6、16、26 日）及周六当天额外再得 100 分（一笔满 16 当天可拿 200 分）。\n日期｜本月逢 6/周六去重后共 \(doubleDays.count) 天：\(doubleLabels)；周六恰逢 6/16/26 只加一次。\n上限｜旧「附卡加马」1 月官方未列出，无需另用附卡刷（附卡消费本已合并计入主卡四项）。日日积与逢 6 各每日限量 1,000 万龙积分，按达标时间排序送完即止。\n到账｜通常达标后 5 个自然日内（延迟可能 15 日）发至主卡人龙积分账户，五年期积分（可计入 40 万抵年费池），在「我的 → 龙积分 → 明细查询」核对。",
+                 status: shiguangStatus, source: officialDetail, enroll: true,
+                 meters: [count("本月记录目标", dailyCount, 16, requiredForEligibility: false),
+                          count("日日积", dailyCount, month.days.count, unit: .days),
+                          count("逢 6 或周六", bonusCount, doubleDays.count, unit: .days)],
+                 plan: "每天单笔满 ¥16，逢 6/周六优先"),
+            goal(weekly, "时光好礼 · 周周聚", cards: bank, channels: openChannels,
+                 reward: "每达标周 1,000 分（本月 \(weekStarts.count) 个活动周，满算 \(weekStarts.count * 1_000) 分）",
+                 rule: periodNote + "\n" + baseRules + "达标｜每个活动周消费满 3 笔且累计满 ¥200 得 1,000 分，每户每周 1 次（3 笔合计满 200 即可，单笔不要求满 16）。当周任意时间报名可追溯该整周。\n周次｜从当月首个周一开始，至该月最后一个自然周周日；本月活动周共 \(weekStarts.count) 周：\(weekLabels)。首个周一之前的日期（如 1 月 1–3 日）不计入周周聚，但计入月月享。\n上限｜每周限量 1.4 亿龙积分，送完即止；1 月官方未列旧「周聚加马」额外 1,000 分，本项只统计周周聚本身。",
+                 status: shiguangStatus, source: officialDetail, enroll: true, sharedEnrollment: "ccb-daily",
+                 meters: [count("已达标活动周", Int(weekly.value("weeks")), weekStarts.count, unit: .weeks)],
+                 plan: "每周至少 3 笔，合计满 ¥200",
+                 remaining: nextWeekDescription(weekStarts: weekStarts, weeks: weeks)),
+            goal(monthly, "时光好礼 · 月月享", cards: bank, channels: openChannels,
+                 reward: "满 3 笔且累计满 ¥5,000，赠 10,000 龙积分",
+                 rule: periodNote + "\n" + baseRules + "达标｜报名后按整个自然月统计（如 1/10 报名可追溯 1/1 起）：当月合格消费满 3 笔且累计满 ¥5,000，赠 10,000 龙积分，每户每月限 1 次（主附合并）。笔数与金额须同时满足（如 1 笔 ¥5,000 笔数不够，5 笔 ¥4,000 金额不够）。\n变化｜2027 年 1 月起月月享不再发 20/50/100 元京东券，改为直接赠 10,000 龙积分（进主卡人龙积分账户、五年有效期，可计入 40 万抵年费池），并与日日积等共用主活动报名，无需去建行生活单独报名。2026 年 12 月期的京东券仍按旧规则于 1/20 前发放（见单独查券提醒）。\n名额｜每月限量 14 亿龙积分，按达标时间排序送完即止。积分通常达标后 5 个自然日内（延迟 15 日）发放。",
+                 status: shiguangStatus, source: officialDetail, enroll: true, sharedEnrollment: "ccb-daily",
+                 meters: [count("合格笔数", monthlyCount, 3), amount("合格消费", monthlySpend, 5000)],
+                 plan: "满 3 笔且合计满 ¥5,000",
+                 tiers: monthlyCount >= 3 && monthlySpend >= 500_000 ? ["10,000 龙积分"] : []),
+            goal(pack, "积分刷刷乐 · 5 倍积分包", cards: bank, channels: SpendChannel.seven,
+                 reward: "最多 50,000 龙积分（七渠道额外奖励 5 分/元）",
+                 rule: packPersonal + packRuleCommon,
+                 status: .check, source: "https://post.smzdm.com/p/ad7zlo2d/", enroll: true,
+                 meters: [amount("七渠道合格消费", pack.value(wholeYuan: true), 10000)], plan: "约 ¥10,000"),
+            goal(wx, "微信消费 · 基础龙积分（2027 待核）", cards: bank, channels: [.wechat],
+                 reward: "2026 期微信 1 倍（月 1 万分）已于 12/31 到期，2027 续期待查",
+                 rule: "核对｜建行官方不计积分规则仍规定网上交易和第三方快捷支付默认不累计积分（参加营销活动除外）。微信财付通 1 倍（月上限 1 万分）以及京东/美团/抖音/多多/程支付五渠道各 1 万分/月均为 2026 年活动，已于 2026-12-31 到期；截至 2027-01-01 未查到官方 2027 续期公告。\n建议｜刷微信前先在建行 App 查「财付通/微信支付积分」当期活动页确认是否已开 2027 新期，未确认前不要预加 1 倍基础分。微信收银台内选云闪付不算财付通。已购 5 倍包与时光好礼活动分按各自规则另算。",
+                 status: .check, source: jfHelp,
+                 meters: [amount("微信消费（核对计分）", wx.value(wholeYuan: true), 10000)], plan: "先查活动页是否续期"),
+            goal(treasure, "支付宝宝藏特权（2027 待核）", cards: bank, channels: [.alipay],
+                 reward: "2026 期（月 1 万分 + 满 2 万领 2 万）已于 12/31 到期，2027 续期待查",
+                 rule: "核对｜2026 年支付宝宝藏特权活动期至 2026-12-31，截至 2027-01-01 未查到官方 2027 续期公告。宝藏特权为邀请制、同一时间只能选一家银行，若 2027 重开需重新确认报名建行及当期规则。\n建议｜在支付宝搜「宝藏特权」查看当期是否可报名建行及奖励上限；未确认前，支付宝普通快捷消费默认无基础 1 倍分（但已购 5 倍包额外 5 分/元与时光好礼活动奖励仍按各自规则可拿）。",
+                 status: .check, source: jfHelp, enroll: true,
+                 meters: [amount("已开通合格消费", treasure.value(), 20000)], plan: "先查支付宝当期活动页")
         ]
     }
 
