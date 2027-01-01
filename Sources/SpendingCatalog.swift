@@ -656,7 +656,7 @@ struct SpendCatalog {
                  plan: "指定茶咖 ¥1,000 ＋ 10 笔各 ¥28（理论共 ¥1,280）"),
             goal(overseasProgress, "全币种 Visa 白金 · 境外线下返现", cards: cmb, channels: [.cardPresent, .applePay],
                  reward: "1% 返现，月上限等值 ¥1,000",
-                 rule: "报名｜先在活动页报名。\n口径｜按合格境外线下交易的人民币等值入账金额填写。Apple Pay 的交易分类以账单为准。",
+                 rule: month.year >= 2027 ? "核对｜官方条款页当前仍写明活动期为 2026/7/1–12/31（1/4 提醒已勾完成但新期未确认挂网）。未在掌上生活搜「全币种国际白金卡」确认 2027 新期报名券前，不要按 1% 预期刷。\n旧档参考｜2026 期为境外线下刷/插/拍（含线下 Apple Pay）1%，月上限等值 ¥1,000（147 美元），需先报名，线上/二维码不计。" : "报名｜先在活动页报名。\n口径｜按合格境外线下交易的人民币等值入账金额填写。Apple Pay 的交易分类以账单为准。",
                  source: "https://market.cmbchina.com/MPage/online/260630150808970/ctfo.html", enroll: true,
                  meters: [amount("境外线下入账等值", overseasProgress.value(), 100000)], plan: "等值 ¥100,000"),
             goal(huazhuProgress, "华住会联名 · 月消费礼", cards: huazhu,
