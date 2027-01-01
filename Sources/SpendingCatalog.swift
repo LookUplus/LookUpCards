@@ -158,7 +158,8 @@ struct SpendCatalog {
         let tiers = purchases >= 6 ? [3000, 6000].filter { total >= $0 * 100 }.map { funds($0 * 100) + " 档" } : []
         return goal(p, "六积分月刷月有礼", cards: bank, channels: channels,
                     reward: "两档各付 6 积分抽刷卡金券包",
-                    rule: "活动按客户合并。每月线上消费满 6 笔，总额满 ¥3,000 或 ¥6,000 可解锁相应档，两档可兼得。刷卡金抵扣按原始金额，退款与未入账交易依银行进度校准。云闪付仅计合格线上二维码。第四季度消费至 2026/12/31，12 月取得的资格可至 2027/1/31 兑奖。2027 新一期需核实。",
+                    rule: month.year >= 2027 ? "核对｜官网 2027Q1 仅公布新户场（限 2026/4/1–2027/3/31 从未持卡新户，老户不符）；旧常规场官方期至 2026/12/31 结束，2027 常规场续期未挂官网。以下按旧档（满 6 笔且 ¥3,000／¥6,000 两档）估算，未在兴业生活确认当期常规场开启前勿按此刷。\n口径｜2026/12 达标资格最迟 2027/1/31 兑换，领券后 30 天有效。" : "活动按客户合并。每月线上消费满 6 笔，总额满 ¥3,000 或 ¥6,000 可解锁相应档，两档可兼得。刷卡金抵扣按原始金额，退款与未入账交易依银行进度校准。云闪付仅计合格线上二维码。第四季度消费至 2026/12/31，12 月取得的资格可至 2027/1/31 兑奖。2027 新一期需核实。",
+                    status: month.year >= 2027 ? .check : renewal,
                     source: "https://creditcard.cib.com.cn/promotion/national/20261008.html", enroll: month.year >= 2027,
                     meters: [count("合格线上笔数", Int(purchases), 6), amount("线上累计", total, 6000)],
                     plan: "6 笔且 ¥3,000／¥6,000", tiers: tiers)
@@ -442,12 +443,12 @@ struct SpendCatalog {
         let abcUnlocked = spend >= 3_000_000 ? [abcTiers[0].1, abcTiers[2].1] : abcTiers.filter { spend >= $0.0 * 100 }.map(\.1)
         var goals = [
             goal(draw, "月月返现 · 积分加速", cards: bank, reward: "双倍积分券 + 最高抽奖档",
-                 rule: "报名｜在消费当月报名。\n档位｜合格净入账满 ¥5,000 可领双倍券，使用时另须一笔合格快捷支付满 ¥2,000。满 ¥10,000 或 ¥30,000 可抽对应一档。\n叠加｜最高档抽奖资格可与领券叠加，奖品以抽取结果为准。",
-                 source: Self.abcDecember, enroll: true, meters: [amount("合格净消费", spend, 30000)],
+                 rule: month.year >= 2027 ? "核对｜截至 2027-01-01 官网静态库未挂出 2027 新期正式细则页；第三方 1 月汇总另载「满 5,000/1万/3万报名抽 10–300 元刷卡金或快捷 3 倍」口径。档位以掌银搜「月月返现」当期页为准。\n档位参考｜下方进度按 2026/12 口径估算（满 ¥5,000 领单笔满 ¥2,000 双倍券、满 ¥10,000／¥30,000 抽奖），未在掌银确认开启并报名前勿按此刷。" : "报名｜在消费当月报名。\n档位｜合格净入账满 ¥5,000 可领双倍券，使用时另须一笔合格快捷支付满 ¥2,000。满 ¥10,000 或 ¥30,000 可抽对应一档。\n叠加｜最高档抽奖资格可与领券叠加，奖品以抽取结果为准。",
+                 source: month.year >= 2027 ? "https://www.abchina.com/cn/PersonalServices/ABCPromotion/National/" : Self.abcDecember, enroll: true, meters: [amount("合格净消费", spend, 30000)],
                  plan: "¥30,000 达最高抽奖档", tiers: abcUnlocked),
             goal(online, "快捷支付 · 基础积分", cards: bank, channels: SpendChannel.seven, reward: "每合格 ¥1 计 1 分",
-                 rule: "报名｜在掌银报名当年快捷支付积分累计。\n口径｜指定快捷渠道按农行实际发分统计。\n核对｜邀约和多倍券的生效日、加赠上限与叠加方式看各活动页。",
-                 source: "https://www.abchina.com/cn/CreditCard/Special0ffers/All/kjzf20251230.htm", enroll: true,
+                 rule: month.year >= 2027 ? "报名｜2027 全年活动（2027/1/1–12/31）官方已公布：掌银报名后自报名当日起算（部分卡免报名，以「我的-礼券/优惠券」核对）。\n口径｜微信、支付宝、抖音、京东、美团、多多、程支付七渠道「网上消费/网上支付」每 ¥1 积 1 分，活动积分有效至 2031-12-31；排除收银台选云闪付、缴税与分期，单标外币卡不参加。可与五倍包叠加，与其他多倍券择优。" : "报名｜在掌银报名当年快捷支付积分累计。\n口径｜指定快捷渠道按农行实际发分统计。\n核对｜邀约和多倍券的生效日、加赠上限与叠加方式看各活动页。",
+                 source: month.year >= 2027 ? "https://www.abchina.com/cn/CreditCard/Special0ffers/All/xsxfjflj20261224.htm" : "https://www.abchina.com/cn/CreditCard/Special0ffers/All/kjzf20251230.htm", enroll: true,
                  enrollmentMonths: (1...12).map { SpendMonth(year: month.year, month: $0) },
                  estimate: "合格消费 \(funds(online.value())) · 基础积分约 \((online.value(wholeYuan: true) / 100).formatted()) 分")
         ]
@@ -467,9 +468,9 @@ struct SpendCatalog {
         let pack = progress("abc-pack", .amount("本月计入积分包的交易额", packEntries))
         goals.append(goal(pack, "多渠道五倍积分月包", cards: eligible, channels: SpendChannel.seven,
                           reward: "每元额外 5 分，每月最多 100,000 分",
-                          rule: "每期 ¥48.60，上月购买、本月生效。七渠道共用 ¥20,000 目标，主附卡合并。快捷基础分另计；其他赠分择优。已登记邀约的重叠渠道请按积分明细手填实际分配给本包的消费。跳云闪付、分期及特殊税费排除。四季度订单最晚覆盖 2027 年 1 月。",
+                          rule: month.year >= 2027 ? "核对｜先在掌银「我的优惠券-代金券」确认本月有生效中的积分包；无本月生效包则忽略本目标、不要刷。\n规则｜2027Q1 官方购买窗口 1/1–3/31，¥48.60/月（原价 58 限时优惠），次月 1 日生效、服务期一个自然月、不可退订（1 月买管 2 月、2 月买管 3 月）。七渠道每元额外 5 分、月上限 10 万额外分（¥20,000 拿满额外分）；与快捷基础 1 倍可叠、与其他多倍活动择优；一笔只触发一个包。主附合并，排除跳云闪付、分期、单标外币与航空等指定卡。" : "每期 ¥48.60，上月购买、本月生效。七渠道共用 ¥20,000 目标，主附卡合并。快捷基础分另计；其他赠分择优。已登记邀约的重叠渠道请按积分明细手填实际分配给本包的消费。跳云闪付、分期及特殊税费排除。四季度订单最晚覆盖 2027 年 1 月。",
                           status: month <= january ? .limited : .provisional,
-                          source: "https://www.abchina.com/cn/CreditCard/Special0ffers/All/dqdwbjfyb20260917.htm", enroll: true,
+                          source: month.year >= 2027 ? "https://www.abchina.com/cn/CreditCard/Special0ffers/All/dqdwbjfyb20261228.htm" : "https://www.abchina.com/cn/CreditCard/Special0ffers/All/dqdwbjfyb20260917.htm", enroll: true,
                           meters: [amount("本月合格消费", pack.value(wholeYuan: true), 20000)], plan: "七渠道合计 ¥20,000"))
         if month <= january {
             let interval = DateInterval(start: SpendMonth.first.interval.start, end: firstDayOfMonth(2027, 2))
@@ -477,8 +478,8 @@ struct SpendCatalog {
             let invite = progress("abc-invite-wechat", field, interval: interval)
             goals.append(goal(invite, "邀约专享 · 微信 5 倍积分", cards: eligible, channels: [.wechat],
                               reward: "活动期合计额外最多 50,000 分",
-                              rule: "受邀主卡在 12/31 前报名，报名成功至 2027/1/31 的合格微信消费共用一个上限。按掌银明细填写分配给本活动的金额，已计入其他多倍包的交易应排除。",
-                              status: .limited, source: "https://www.abchina.com/cn/CreditCard/Special0ffers/All/jfwb20261130.htm",
+                              rule: "核对｜2027 新期「邀约客户微信支付享多倍积分」（2027/1/1–3/31）须收到邀约短信或掌银推送并报名成功才享，倍数（2/3/4/5 倍）与月上限（2 万或 5 万）以短信/券面为准。与快捷基础 1 倍可叠、与五倍包择优不叠加；未受邀未领券不计收益，按掌银明细填写实际计入金额。",
+                              status: .limited, source: "https://www.abchina.com/cn/PersonalServices/ABCPromotion/National/yykhwxzfxdb20261231.htm",
                               enroll: true, enrollmentMonths: [.first], carryover: true,
                               meters: [amount("活动期合格微信", invite.value(), 10000)], plan: "活动期合计 ¥10,000"))
         }
@@ -508,7 +509,7 @@ struct SpendCatalog {
         let safariPoint = progress("citic-safari-point", .amount("本卡合格消费", safariEntries))
         var results: [SpendGoal] = [
             goal(nine, "9 分享兑", cards: bank, reward: "最高解锁三档 9 积分兑换资格",
-                 rule: "口径｜名下合格中信卡交易按客户合并。\n档位｜¥1,999、¥3,999、¥9,999 各解锁一档。\n核对｜持卡年限、兑换资格与库存看动卡空间。",
+                 rule: "口径｜名下合格中信卡交易按客户合并（进度仅供参考）。\n档位｜历史期次为 ¥1,999／¥3,999／¥9,999 解锁三档权益；奖励形式与门槛以当期页为准。\n资格｜近期期次限持卡满 12 个月客户；截至 2027-01-01 官方公开页未挂可核验的 2027 新期完整细则（第三方「月月享兑」日期说法不一）。首卡未满 12 个月大概率无资格，先在动卡空间确认有权益再刷。",
                  source: "https://creditcard.ecitic.com/jieshao/jieshao06.html",
                  meters: [amount("名下中信卡合格消费", nine.value(), 9999)], plan: "¥9,999",
                  tiers: [1999, 3999, 9999].filter { nine.value() >= $0 * 100 }.map { funds($0 * 100) }),
@@ -591,7 +592,7 @@ struct SpendCatalog {
                  alternative: true, meters: [count("单笔满 ¥388", Int(eliteProgress.value("purchases")), 5, purchaseMinimum: 38_800),
                                             amount("累计消费", eliteProgress.value(), 3000)], plan: "5 笔 ¥388，或累计 ¥3,000"),
             goal(pack, "至高 5 倍积分包", cards: bank, channels: SpendChannel.wallets, reward: "封顶 50,000 额外积分",
-                 rule: "档位｜合格网络消费不足 ¥10,000 额外加赠 2 倍基础积分，满 ¥10,000 额外加赠 5 倍。\n口径｜拿满加赠还需约 10,000 基础积分。逐笔取整、券后实付和卡种计分会影响结果。\n期限｜生效后 30 天。跨月时可按有效期内已核实的金额填写进度。",
+                 rule: "档位｜合格网络消费（微信/支付宝）不足 ¥10,000 额外加赠 2 倍基础积分，满 ¥10,000 额外加赠 5 倍，加赠上限 50,000 分。\n口径｜包内有效期内自动报名微信/支付宝积分奖励；拿满加赠还需约 10,000 基础积分。逐笔取整、券后实付与卡种计分影响结果。\n期限｜个人订单自开通起 30 天有效、跨月时以订单起止日为准（按订单到期日与明细核对跨月部分；月度模板按所选月份流水估算）。",
                  status: .check, source: "https://b.pingan.com.cn/kuaizhan/v2/5K1459/20231208/k86771/index.html",
                  enroll: true,
                  meters: [amount("合格网购", packSpend, 10000),
@@ -649,8 +650,8 @@ struct SpendCatalog {
         var results = [
             goal(teaProgress, "臻萃白 · 茶咖返利", cards: cgb,
                  reward: "指定茶咖 10%，最高 ¥100／月",
-                 rule: "达标｜按已记录的 2026 规则，指定茶咖消费约 ¥1,000 可达返利上限。\n领取｜另需微信或支付宝在非返利商户完成 10 笔各满 ¥28 的消费。\n核对｜录入前按当期银行名单区分指定茶咖和其他商户。",
-                 status: .check, source: "https://www.zsnews.cn/jrzh/index/view/cateid/1211/id/752212.html",
+                 rule: "比例｜官方产品页载 10 大茶咖品牌指定交易 10% 返现、携程 2%，返利金一年高至 ¥1,200（月约 ¥100，指定茶咖约 ¥1,000 触顶）。\n核对｜「10 笔各满 ¥28」属臻萃专区个人兑换门槛（不在通用返利金细则内），2027 以发现精彩臻萃专区当期页为准；水电缴费是否计入看银行后台，本页仅按非茶咖微信/支付宝 ≥¥28 流水估算笔数。",
+                 status: .check, source: "https://card.cgbchina.com.cn/Info/27235518",
                  meters: [amount("指定茶咖", teaProgress.value(), 1000), count("非返利商户满 ¥28", Int(teaProgress.value("purchases")), 10)],
                  plan: "指定茶咖 ¥1,000 ＋ 10 笔各 ¥28（理论共 ¥1,280）"),
             goal(overseasProgress, "全币种 Visa 白金 · 境外线下返现", cards: cmb, channels: [.cardPresent, .applePay],
@@ -675,9 +676,9 @@ struct SpendCatalog {
                  rule: "使用｜从掌银或京东当期活动入口核对可用支付方式。\n核对｜Apple Pay、京东支付的适用条件、名额和优惠以结账页为准。",
                  status: .check, source: "https://www.abchina.com/cn/CreditCard/ApplyCard/cardinfo/202201/t20220126_2106136.htm?cardId=2022012609291372025"),
             goal(pulseProgress, "Pulse · 内地澳门额外奖赏", cards: pulse, channels: pulseChannels,
-                 reward: "2026 下半年额外 2% 奖赏钱，半年合资格上限 HK$80,000",
-                 rule: "渠道｜2026/7/1–12/31 内地人民币、澳门元合资格移动支付或银联二维码。同一持卡人主附卡共用额度。\n口径｜将银行折算后的港元金额填入，按半年度活动窗口累计。\n核对｜2027 年按近期档位暂排，续期与上限看 Reward+。",
-                 source: "https://www.hsbc.com.hk/content/dam/hsbc/hk/docs/credit-cards/unionpay-dual-currency/diamond-card-terms-and-conditions.pdf", enroll: month.year >= 2027,
+                 reward: month.year >= 2027 ? "2027 新期待核（2026 下半年曾为额外 2%、半年上限 HK$80,000）" : "2026 下半年额外 2% 奖赏钱，半年合资格上限 HK$80,000",
+                 rule: month.year >= 2027 ? "核对｜2026/7/1–12/31 期已结束；截至 2027-01-01 官方页仍挂 2026 期条款（参考号 Y26-U8-CAMH0307），未挂 2027 新条款。未在 Reward+ 确认新一期已开启并完成登记前，不要按 2% 预期刷。\n旧档参考｜2026 期为内地人民币/澳门元合资格移动支付或二维码额外 2%、半年首 HK$80,000，一般微信/支付宝绑卡不适用。" : "渠道｜2026/7/1–12/31 内地人民币、澳门元合资格移动支付或银联二维码。同一持卡人主附卡共用额度。\n口径｜将银行折算后的港元金额填入，按半年度活动窗口累计。",
+                 source: month.year >= 2027 ? "https://www.redhotoffers.hsbc.com.hk/sc/latest-offers/red-hot-overseas-spending-rewards/" : "https://www.hsbc.com.hk/content/dam/hsbc/hk/docs/credit-cards/unionpay-dual-currency/diamond-card-terms-and-conditions.pdf", enroll: month.year >= 2027,
                  enrollmentMonths: (0..<6).map { SpendMonth(year: month.year, month: SpendMonth(halfStart).month + $0) }, carryover: true,
                  meters: [amount("半年合资格签账", pulseProgress.value(), 80000, currency: .hkd)], plan: "半年共 HK$80,000")
         ]
@@ -687,7 +688,7 @@ struct SpendCatalog {
         let enrollmentMonths = (0..<6).map { SpendMonth(year: month.year, month: SpendMonth(halfStart).month + $0) }
         let diningAmount = min(dining.value(), dining.value("dining"))
         results.append(goal(dining, "Pulse · 内地餐饮额外奖赏", cards: pulse, reward: "餐饮额外 3%，每月最多 HK$80 奖赏钱",
-                            rule: "先在 Reward+ 登记，填写登记后银行认可的港元等值金额。本月内地合资格签账满 HK$1,200 后，按其中合资格餐饮计算。内地澳门额外 2% 另计。本期截至 2026/12/31，2027 新期资格待核。",
+                            rule: month.year >= 2027 ? "核对｜2026 期（7/1–12/31）已结束，2027-01-01 复查官方页仍挂 2026 期未出新条款；须先在 Reward+ 确认新一期开启并完成登记，未登记前之消费不计。\n旧档参考｜2026 规则为月内地合格签账满 HK$1,200 后，其中合资格餐饮额外 3%、月上限 HK$80；当前仅作参考估算。" : "先在 Reward+ 登记，填写登记后银行认可的港元等值金额。本月内地合资格签账满 HK$1,200 后，按其中合资格餐饮计算。内地澳门额外 2% 另计。本期截至 2026/12/31。",
                             source: "https://www.redhotoffers.hsbc.com.hk/sc/latest-offers/red-hot-overseas-spending-rewards/",
                             enroll: true, enrollmentMonths: enrollmentMonths,
                             meters: [amount("本月内地签账", dining.value(), 1200, currency: .hkd),

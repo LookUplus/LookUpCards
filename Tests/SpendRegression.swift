@@ -4,6 +4,7 @@ import Foundation
 func checkSpendRegression() throws {
     try checkWeeklyCutoff()
     try checkCcb2027Rules()
+    try checkOther2027RuleSources()
     let december = SpendMonth(year: 2026, month: 12)
     let january = SpendMonth(year: 2027, month: 1)
     let historical = SpendMonth(year: 2026, month: 11)
@@ -254,4 +255,35 @@ private func checkCcb2027Rules() throws {
     add(23, 100_000, .wechat, month: 3)
     add(24, 100_000, .wechat, month: 3)
     precondition(goal("ccb-weekly", in: mar).progress.value("weeks") == 1)
+}
+
+
+@MainActor
+private func checkOther2027RuleSources() throws {
+    let dec = SpendMonth(year: 2026, month: 12)
+    let jan = SpendMonth(year: 2027, month: 1)
+    let cards = [
+        Card(name: "示例农行银联", bank: "农业银行", network: "unionpay"),
+        Card(name: "示例臻萃白金", bank: "广发银行"),
+        Card(name: "示例平安精英白金", bank: "平安银行"),
+        Card(name: "Pulse 示例", bank: "滙豐銀行"),
+        Card(name: "示例中信卡", bank: "中信银行"),
+        Card(name: "示例兴业卡", bank: "兴业银行"),
+    ]
+    let library = Library(cards: cards)
+    func goal(_ id: String, in m: SpendMonth) -> SpendGoal {
+        let g = SpendCatalog(library: library, month: m).goals.first { $0.id == id }
+        precondition(g != nil, "Missing goal \(id) in \(m)")
+        return g!
+    }
+    precondition(goal("abc-online", in: jan).source?.absoluteString.contains("xsxfjflj20261224.htm") == true)
+    precondition(goal("abc-online", in: dec).source?.absoluteString.contains("kjzf20251230.htm") == true)
+    precondition(goal("abc-pack", in: jan).source?.absoluteString.contains("dqdwbjfyb20261228.htm") == true)
+    precondition(goal("cgb-tea", in: jan).source?.absoluteString.contains("Info/27235518") == true)
+    precondition(!goal("pa-pack", in: jan).rule.contains("2026/12/30"))
+    precondition(goal("pa-pack", in: jan).rule.contains("30 天"))
+    precondition(goal("hsbc-pulse", in: jan).reward.contains("2027 新期待核"))
+    precondition(goal("hsbc-pulse", in: dec).reward.contains("2026 下半年"))
+    precondition(goal("cib-six-draw", in: jan).status == .check)
+    precondition(goal("cib-six-draw", in: dec).status == .confirmed)
 }
