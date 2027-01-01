@@ -589,14 +589,8 @@ struct MileageCompareView: View {
                             GlassSegments("航线范围", selection: groupBinding(for: program), options: shortOptions)
                                 .accessibilityLabel("航线范围")
                         } else {
-                            Picker("航线范围", selection: groupBinding(for: program)) {
-                                ForEach(program.groups, id: \.self) { group in
-                                    Text(group).tag(group)
-                                }
-                            }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
-                            .frame(maxWidth: 330)
+                            GlassSegments("航线范围", selection: groupBinding(for: program),
+                                          options: program.groups.map { ($0, $0) }, width: nil)
                         }
                         Spacer(minLength: 0)
                     }
@@ -1316,14 +1310,8 @@ private struct MileageAwardLibrarySheet: View {
                 VStack(spacing: 10) {
                     TextField("搜索航司或计划", text: $search)
                         .textFieldStyle(.roundedBorder)
-                    Picker("筛选", selection: $filterIndex) {
-                        Text("全部").tag(0)
-                        Text("国内").tag(1)
-                        Text("国际").tag(2)
-                        Text("自建").tag(3)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
+                    GlassSegments("筛选", selection: $filterIndex,
+                                  options: [(0, "全部"), (1, "国内"), (2, "国际"), (3, "自建")], width: nil)
 
                     List(selection: $selectedID) {
                         ForEach(filteredPrograms) { program in

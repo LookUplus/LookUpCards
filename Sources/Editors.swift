@@ -917,7 +917,7 @@ private struct EditorFooter: View {
                 .keyboardShortcut(.cancelAction)
                 .disabled(saving)
             Button("保存", action: save)
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(StudioActionButtonStyle(prominent: true))
                 .keyboardShortcut(.defaultAction)
                 .disabled(saving)
         }

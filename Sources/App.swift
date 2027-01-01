@@ -3,18 +3,18 @@ import SwiftUI
 
 enum Art {
     static let coral = color(0xEF8354, 0xEF8354)
-    static let canvas = color(0xF3F1F6, 0x1D202D)
-    static let sidebar = color(0xFAF9FC, 0x252837)
-    static let surface = color(0xFFFFFF, 0x2A2E3F)
-    static let stroke = color(0xE2DEEB, 0x41465A)
-    static let ink = color(0x2D3142, 0xF3F2F8)
-    static let muted = color(0x626375, 0xC0C0D0)
-    static let wash = color(0xFBE6DC, 0x4D393E)
-    static let warmInk = color(0x8B4026, 0xFFBF9F)
-    static let jade = color(0x22685D, 0x8CD4C0)
+    static let canvas = color(0xF2F1F6, 0x1F2230)
+    static let sidebar = color(0xF8F7FB, 0x252837)
+    static let surface = color(0xFFFFFF, 0x2D3142)
+    static let stroke = color(0xE2DFE9, 0x44485B)
+    static let ink = color(0x2D3142, 0xF2F1F6)
+    static let muted = color(0x585967, 0xC6C8D8)
+    static let wash = color(0xFCE6DD, 0x503A3B)
+    static let warmInk = color(0x864128, 0xFFB496)
+    static let jade = color(0x256B58, 0x8DDBC2)
     static let graphite = color(0x2D3142, 0x2D3142)
     static let lavender = color(0x5B4D88, 0xCABAF3)
-    static let coolWash = color(0xECE9F4, 0x3D4057)
+    static let coolWash = color(0xECE9F2, 0x3B4055)
     static let logoStroke = Color.black.opacity(0.055)
 
     static func color(_ light: Int, _ dark: Int) -> Color {
@@ -57,11 +57,30 @@ struct SidebarSyncRow: View {
 }
 
 struct Panel: ViewModifier {
-    var radius: CGFloat = 19
+    var radius: CGFloat = 16
     func body(content: Content) -> some View {
-        content.background(Art.surface, in: RoundedRectangle(cornerRadius: radius))
-            .overlay { RoundedRectangle(cornerRadius: radius).strokeBorder(Art.stroke, lineWidth: 1).allowsHitTesting(false) }
-            .shadow(color: Art.color(0x2D3142, 0x0B0C0F).opacity(0.055), radius: 7, y: 3)
+        content.background(Art.surface, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .overlay { RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Art.stroke, lineWidth: 1).allowsHitTesting(false) }
+    }
+}
+
+struct StudioActionButtonStyle: ButtonStyle {
+    var prominent = false
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.controlSize) private var controlSize
+
+    func makeBody(configuration: Configuration) -> some View {
+        let small = controlSize == .small
+        let shape = RoundedRectangle(cornerRadius: small ? 8 : 10, style: .continuous)
+        configuration.label
+            .font(.system(size: small ? 12 : 13, weight: .semibold))
+            .foregroundStyle(prominent ? Art.graphite : Art.ink)
+            .padding(.horizontal, small ? 9 : 12)
+            .padding(.vertical, small ? 4 : 5.5)
+            .background(prominent ? Art.coral : Art.surface, in: shape)
+            .overlay { shape.strokeBorder(prominent ? Color.clear : Art.stroke, lineWidth: 1).allowsHitTesting(false) }
+            .opacity(!isEnabled ? 0.46 : (configuration.isPressed ? 0.8 : 1))
+            .contentShape(shape)
     }
 }
 
@@ -249,7 +268,7 @@ struct LookUpCardsApp: App {
                 .environmentObject(library)
                 .environment(\.bankProfiles, library.data.bankProfiles ?? [])
                 .preferredColorScheme(appearance == "dark" ? .dark : (appearance == "light" ? .light : nil))
-                .tint(Art.warmInk)
+                .tint(Art.coral)
                 .frame(minWidth: 910, minHeight: 610)
                 .onOpenURL { library.open($0) }
                 .task {
@@ -272,12 +291,14 @@ struct LookUpCardsApp: App {
                     .disabled(library.busy || library.previewMode)
                 Button("检查 1Password 连接") { Task { await library.checkCardConnection() } }
                     .disabled(library.busy || library.previewMode)
-                Divider()
-                Picker("外观", selection: $appearance) {
+            }
+            CommandMenu("外观") {
+                Picker("界面模式", selection: $appearance) {
                     Text("跟随系统").tag("system")
-                    Text("浅色").tag("light")
-                    Text("深色").tag("dark")
+                    Text("浅色模式").tag("light")
+                    Text("深色模式").tag("dark")
                 }
+                .pickerStyle(.inline)
             }
         }
     }
@@ -542,10 +563,7 @@ struct Dashboard: View {
             .foregroundStyle(selected ? Art.warmInk : Art.ink)
             .frame(height: 38)
             .padding(.horizontal, 9)
-            .background(selected ? Art.wash : Color.clear, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(alignment: .leading) {
-                if selected { Capsule().fill(Art.coral).frame(width: 3, height: 16).padding(.leading, 1).allowsHitTesting(false) }
-            }
+            .background(selected ? Art.wash : Color.clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).padding(.horizontal, 10)
@@ -606,17 +624,24 @@ struct Dashboard: View {
                 if let date = library.data.lastImport {
                     Text("上次读取 " + Dates.label(date, time: true))
                 }
-            } label: { Label("导入", systemImage: "arrow.trianglehead.clockwise") }
+            } label: { Label("导入", systemImage: "arrow.trianglehead.clockwise").foregroundStyle(Art.ink) }
+            .menuStyle(.borderlessButton).tint(Art.ink)
             .fixedSize()
+            .foregroundStyle(Art.ink)
+            .padding(.horizontal, 12).padding(.vertical, 5.5)
+            .background(Art.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Art.stroke).allowsHitTesting(false) }
             .disabled(library.busy)
             Menu {
                 cardCreationOptions(bank: currentBank)
                 Divider()
                 Button("添加权益或提醒", systemImage: "bell") { newBenefit() }
                 Button("添加银行", systemImage: "building.columns") { sheet = .bank(BankProfile()) }
-            } label: { Label("新建", systemImage: "plus") }
-            .fixedSize().menuStyle(.borderlessButton).padding(.horizontal, 9).padding(.vertical, 5)
-            .background(Art.wash, in: RoundedRectangle(cornerRadius: 9))
+            } label: { Label("新建", systemImage: "plus").foregroundStyle(Art.ink) }
+            .fixedSize().menuStyle(.borderlessButton).tint(Art.ink).foregroundStyle(Art.ink)
+            .padding(.horizontal, 12).padding(.vertical, 5.5)
+            .background(Art.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Art.stroke).allowsHitTesting(false) }
             .disabled(library.busy)
         }
         .padding(.horizontal, 19).frame(height: 52).background(Art.sidebar)
@@ -652,8 +677,17 @@ struct Dashboard: View {
                 header(bank, detail: "\(bankCards.count) 张卡片 · \(bankBenefits.count) 条待办")
                 Spacer(minLength: 4)
                 Button("银行资料", systemImage: "pencil") { sheet = .bank(profile ?? BankProfile(name: bank)) }
-                Menu("添加卡片", systemImage: "plus") { cardCreationOptions(bank: bank) }
-                    .disabled(library.busy)
+                    .buttonStyle(StudioActionButtonStyle())
+                Menu {
+                    cardCreationOptions(bank: bank)
+                } label: {
+                    Label("添加卡片", systemImage: "plus").foregroundStyle(Art.ink)
+                }
+                .menuStyle(.borderlessButton).tint(Art.ink).fixedSize()
+                .padding(.horizontal, 12).padding(.vertical, 5.5)
+                .background(Art.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Art.stroke).allowsHitTesting(false) }
+                .disabled(library.busy)
             }
             if let profile, profile.website != nil || !profile.notes.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
@@ -697,7 +731,7 @@ struct Dashboard: View {
                               options: [(0, "概览"), (1, "待办提醒"), (2, "已完成")])
                 Spacer(minLength: 8)
                 Button("添加权益或提醒", systemImage: "plus") { newBenefit() }
-                    .controlSize(.small).fixedSize().disabled(library.busy)
+                    .buttonStyle(StudioActionButtonStyle()).controlSize(.small).fixedSize().disabled(library.busy)
             }
             switch tab {
             case 1: benefitPageBody(completed: false)
@@ -792,7 +826,7 @@ struct Dashboard: View {
             }
             HStack {
                 Button("导入 Credit Card 提醒") { Task { await library.importReminders() } }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(StudioActionButtonStyle(prominent: true))
                 Button("从 1Password 导入卡片") { Task { await library.importCards() } }.buttonStyle(.bordered)
                 Menu("手动添加") { cardCreationOptions() }
             }
@@ -902,8 +936,17 @@ struct Dashboard: View {
     @ViewBuilder private func cardCreationMenu(for kind: CardKind?) -> some View {
         if let kind {
             Button("添加\(kind.title)", systemImage: "plus") { newCard(kind) }
+                .buttonStyle(StudioActionButtonStyle())
         } else {
-            Menu("添加卡片", systemImage: "plus") { cardCreationOptions() }
+            Menu {
+                cardCreationOptions()
+            } label: {
+                Label("添加卡片", systemImage: "plus").foregroundStyle(Art.ink)
+            }
+            .menuStyle(.borderlessButton).tint(Art.ink).fixedSize()
+            .padding(.horizontal, 12).padding(.vertical, 5.5)
+            .background(Art.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Art.stroke).allowsHitTesting(false) }
         }
     }
 
@@ -1192,7 +1235,7 @@ private struct CardImportHelp: View {
                     .font(.callout)
                 Spacer(minLength: 8)
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("重试导入", action: retry).buttonStyle(.borderedProminent)
+                Button("重试导入", action: retry).buttonStyle(StudioActionButtonStyle(prominent: true))
             }
             .padding(.top, 6)
         }
@@ -1364,6 +1407,7 @@ extension Dashboard {
                         Text("卡片权益").font(.headline)
                         Spacer()
                         Button("添加", systemImage: "plus") { newBenefit(card: card) }
+                            .buttonStyle(StudioActionButtonStyle()).controlSize(.small)
                     }
                     if linked.isEmpty {
                         Text("这张卡暂无待办权益").foregroundStyle(Art.muted).font(.callout)

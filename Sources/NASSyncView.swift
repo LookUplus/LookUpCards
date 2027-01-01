@@ -148,7 +148,7 @@ struct NASSyncView: View {
                     note(target.isEmpty ? "请先在 NAS 上安装 LookUp Cards，再用飞牛账号登录。" : "请输入有效的 FN ID，或以 .fnos.net 结尾的飞牛 HTTPS 网址。")
                 }
                 Button("登录飞牛…", action: connect)
-                    .buttonStyle(.borderedProminent).tint(Art.coral).foregroundStyle(Art.graphite)
+                    .buttonStyle(StudioActionButtonStyle(prominent: true)).tint(Art.coral).foregroundStyle(Art.graphite)
                     .disabled(NASAddress(target) == nil)
             }
             card("同步哪些内容", icon: "lock.shield") {
@@ -170,15 +170,15 @@ struct NASSyncView: View {
             HStack(spacing: 10) {
                 if sync.issue != .login && sync.issue != .denied {
                     Button("立即同步") { sync.request() }
-                        .buttonStyle(.borderedProminent).tint(Art.coral).foregroundStyle(Art.graphite)
+                        .buttonStyle(StudioActionButtonStyle(prominent: true)).tint(Art.coral).foregroundStyle(Art.graphite)
                 }
                 if sync.issue != nil {
                     Button("重新登录…") { openLogin(address, id: sync.account?.storeID) }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(StudioActionButtonStyle())
                 }
                 if sync.busy { ProgressView().controlSize(.small) }
                 Spacer()
-                Button("断开同步…") { prompt = .disconnect }.buttonStyle(.bordered)
+                Button("断开同步…") { prompt = .disconnect }.buttonStyle(StudioActionButtonStyle())
             }
             .disabled(sync.busy)
         }
@@ -199,7 +199,7 @@ struct NASSyncView: View {
                         NSPasteboard.general.clearContents()
                         copied = NSPasteboard.general.setString(address.mobile.absoluteString, forType: .string)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(StudioActionButtonStyle())
                 }
             }
         }
@@ -224,9 +224,9 @@ struct NASSyncView: View {
                 note("NAS 上没有档案。可重新上传本机档案，或先断开同步。")
             }
             HStack {
-                Button("保留 Mac 版本…") { prompt = .useLocal }.buttonStyle(.bordered)
+                Button("保留 Mac 版本…") { prompt = .useLocal }.buttonStyle(StudioActionButtonStyle())
                 if conflict.remote.document != nil {
-                    Button("保留 NAS 版本…") { prompt = .useRemote }.buttonStyle(.bordered)
+                    Button("保留 NAS 版本…") { prompt = .useRemote }.buttonStyle(StudioActionButtonStyle())
                 }
             }
             .disabled(sync.busy)
@@ -244,7 +244,7 @@ struct NASSyncView: View {
                 }
                 .fixedSize().disabled(sync.busy)
                 Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting(sync.copies) }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(StudioActionButtonStyle())
             }
         }
     }
@@ -362,8 +362,8 @@ private struct SignInView: View {
                     .font(.headline)
                     .foregroundStyle(Art.ink)
                 Spacer()
-                Button("重新加载") { session.page.reload() }.buttonStyle(.bordered)
-                Button("取消") { finish(false) }.buttonStyle(.bordered)
+                Button("重新加载") { session.page.reload() }.buttonStyle(StudioActionButtonStyle())
+                Button("取消") { finish(false) }.buttonStyle(StudioActionButtonStyle())
             }
             LoginPage(view: session.page)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -380,7 +380,7 @@ private struct SignInView: View {
                     Task { await verify(manual: true) }
                 }
                 .disabled(verifying || finished)
-                .buttonStyle(.borderedProminent).tint(Art.coral).foregroundStyle(Art.graphite)
+                .buttonStyle(StudioActionButtonStyle(prominent: true)).tint(Art.coral).foregroundStyle(Art.graphite)
             }
         }
         .padding(18)

@@ -279,7 +279,7 @@ struct CreditReportView: View {
                 }
                 .help("查看更新一期").disabled(currentPeriodIndex >= sortedPeriods.count - 1)
             }
-            .buttonStyle(.bordered).controlSize(.small).fixedSize()
+            .buttonStyle(StudioActionButtonStyle()).controlSize(.small).fixedSize()
         }
     }
 
@@ -303,7 +303,7 @@ struct CreditReportView: View {
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
                 Button("手动添加账户") { accountDraft = CreditAccount(bank: "", institution: "") }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(StudioActionButtonStyle(prominent: true))
                 Button("填写报告概况") { metaDraft = MetaEditorPayload(report: store.report) }
                 Button("导入 JSON 备份") { importBackup() }
                 Button("先看示例数据") {
@@ -1114,7 +1114,7 @@ private struct CreditMetaEditor: View {
                     onSave(next)
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(StudioActionButtonStyle(prominent: true))
                 .keyboardShortcut(.defaultAction)
                 .disabled(!trimmedDate.isEmpty && !CreditReportStats.isValidDayString(trimmedDate))
             }
@@ -1283,7 +1283,7 @@ private struct CreditAccountEditor: View {
                     ))
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(StudioActionButtonStyle(prominent: true))
                 .keyboardShortcut(.defaultAction)
                 .disabled(validationProblem != nil)
             }
@@ -1382,7 +1382,7 @@ private struct CreditQueryEditor: View {
                                        isSelf: isSelf))
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(StudioActionButtonStyle(prominent: true))
                 .keyboardShortcut(.defaultAction)
                 .disabled(!valid)
             }
@@ -1433,7 +1433,7 @@ private struct BatchQueryPasteSheet: View {
                     onAdd(result.0)
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(StudioActionButtonStyle(prominent: true))
                 .keyboardShortcut(.defaultAction)
                 .disabled(result.0.isEmpty)
             }

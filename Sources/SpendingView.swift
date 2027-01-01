@@ -155,9 +155,9 @@ struct SpendingView: View {
     private var headerActions: some View {
         HStack(spacing: 9) {
             Button("手机记账", systemImage: "iphone.and.arrow.forward") { receiptInboxShown = true }
-                .buttonStyle(.bordered)
+                .buttonStyle(StudioActionButtonStyle())
             Button("账单导入", systemImage: "envelope.badge") { billImportShown = true }
-                .buttonStyle(.bordered)
+                .buttonStyle(StudioActionButtonStyle())
                 .disabled(creditCards.isEmpty)
             Button { entryEditor = .init() } label: {
                 Label("记大额", systemImage: "plus").font(.subheadline.weight(.semibold))
@@ -381,8 +381,8 @@ struct SpendingView: View {
 
     private var historyBannerButtons: some View {
         HStack(spacing: 8) {
-            Button("导入账单记录", systemImage: "envelope.badge") { billImportShown = true }.buttonStyle(.bordered)
-            Button("记一笔", systemImage: "plus") { entryEditor = .init() }.buttonStyle(.bordered).disabled(creditCards.isEmpty)
+            Button("导入账单记录", systemImage: "envelope.badge") { billImportShown = true }.buttonStyle(StudioActionButtonStyle())
+            Button("记一笔", systemImage: "plus") { entryEditor = .init() }.buttonStyle(StudioActionButtonStyle()).disabled(creditCards.isEmpty)
         }.fixedSize()
     }
 
@@ -570,10 +570,10 @@ struct SpendingView: View {
             HStack(spacing: 6) {
                 if let id = goal.benefitID, let benefit = library.data.benefits.first(where: { $0.id == id }) {
                     Button("编辑目标", systemImage: "gearshape") { goalEditor = benefit }
-                        .buttonStyle(.bordered).controlSize(.small)
+                        .buttonStyle(StudioActionButtonStyle()).controlSize(.small)
                 } else {
                     Button("自定义此目标", systemImage: "slider.horizontal.3") { customize(goal) }
-                        .labelStyle(.iconOnly).buttonStyle(.bordered).controlSize(.small).help("自定义此目标")
+                        .labelStyle(.iconOnly).buttonStyle(StudioActionButtonStyle()).controlSize(.small).help("自定义此目标")
                 }
                 if let checkpoint = goal.progress.checkpoint {
                     Label("手填至 \(SpendMonth.shortDay(checkpoint.through))", systemImage: "checkmark.circle")
@@ -583,7 +583,7 @@ struct SpendingView: View {
                 Button(goal.progress.editAction, systemImage: "pencil") {
                     progressEditor = ProgressEdit(id: goal.id)
                 }
-                .buttonStyle(.bordered).controlSize(.small)
+                .buttonStyle(StudioActionButtonStyle()).controlSize(.small)
                 .accessibilityLabel("\(goal.progress.editAction)，\(goal.title)")
             }
         }
@@ -931,7 +931,7 @@ private struct ReceiptInboxSheet: View {
                     Spacer()
                     if inbox.starting { ProgressView().controlSize(.small) }
                     Button("开启接收") { inbox.start() }
-                        .buttonStyle(.borderedProminent).disabled(inbox.selectedAddress == nil || inbox.starting)
+                        .buttonStyle(StudioActionButtonStyle(prominent: true)).disabled(inbox.selectedAddress == nil || inbox.starting)
                 }
             }
             if let issue = inbox.issue { Text(issue).font(.caption).foregroundStyle(.red) }
@@ -1052,15 +1052,13 @@ private struct SpendEntryEditor: View {
                 }
                 GridRow {
                     Text("状态")
-                    Picker("支付状态", selection: Binding(get: { paymentStatus }, set: { newStatus in
+                    GlassSegments("支付状态", selection: Binding(get: { paymentStatus }, set: { newStatus in
                         if newStatus == .paid && paymentStatus == .planned, let entry = item.entry {
                             date = entry.suggestedPaymentDate()
                             unknownDate = false
                         }
                         paymentStatus = newStatus
-                    })) {
-                        ForEach(SpendPaymentStatus.allCases) { Text($0.title).tag($0) }
-                    }.pickerStyle(.segmented).labelsHidden()
+                    }), options: SpendPaymentStatus.allCases.map { ($0, $0.title) }, width: nil)
                 }
                 GridRow {
                     Text("卡片")
@@ -1098,7 +1096,7 @@ private struct SpendEntryEditor: View {
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(item.entry == nil && tokens.count > 1 ? "保存 \(tokens.count) 笔" : "保存") { submit() }
-                    .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction).buttonStyle(StudioActionButtonStyle(prominent: true))
                     .disabled((cardID == nil && item.entry?.bankHint == nil) || tokens.isEmpty)
             }
         }

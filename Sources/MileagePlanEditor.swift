@@ -363,7 +363,7 @@ struct MileagePlanEditor: View {
                     dismiss()
                 } catch { self.error = error.localizedDescription }
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(StudioActionButtonStyle(prominent: true))
             .keyboardShortcut(.defaultAction)
             .disabled(draft.problem != nil)
         }

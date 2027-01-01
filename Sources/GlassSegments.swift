@@ -8,56 +8,33 @@ struct GlassSegments<Value: Hashable>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.layoutDirection) private var layoutDirection
     @FocusState private var keyboardFocused: Bool
-    @State private var hoveredIndex: Int?
 
-    private let segmentWidth: CGFloat = 76
-    private let segmentHeight: CGFloat = 28
+        private let segmentHeight: CGFloat = 26
     private let spacing: CGFloat = 2
 
-    init(_ title: String, selection: Binding<Value>, options: [(Value, String)]) {
+    let fixedWidth: CGFloat?
+
+    init(_ title: String, selection: Binding<Value>, options: [(Value, String)], width: CGFloat? = 76) {
         self.title = title
         _selection = selection
         self.options = options
+        self.fixedWidth = width
     }
+
+    private static var trackColor: Color { Art.color(0xECE9F2, 0x232635) }
+    private static var highlightColor: Color { Art.color(0xFCE6DD, 0x503A3B) }
 
     var body: some View {
-        if #available(macOS 26, *) {
-            glassControl
-        } else {
-            Picker(title, selection: $selection) {
-                ForEach(options.indices, id: \.self) { index in
-                    let option = options[index]
-                    Text(option.label).tag(option.value)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-        }
-    }
-
-    @available(macOS 26, *)
-    private var glassControl: some View {
         HStack(spacing: spacing) {
             ForEach(options.indices, id: \.self) { index in
                 segment(at: index)
             }
         }
-        .background(alignment: .leading) {
-            if let index = options.firstIndex(where: { $0.value == selection }) {
-                let direction: CGFloat = layoutDirection == .leftToRight ? 1 : -1
-                Color.clear
-                    .frame(width: segmentWidth, height: segmentHeight)
-                    .glassEffect(.regular.tint(Art.coral.opacity(0.36)), in: .capsule)
-                    .offset(x: direction * CGFloat(index) * (segmentWidth + spacing))
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-        }
         .padding(3)
-        .background(Art.surface.opacity(0.76), in: Capsule())
+        .background(Self.trackColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay {
-            Capsule().strokeBorder(keyboardFocused ? Art.warmInk.opacity(0.7) : Art.stroke.opacity(0.8))
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(keyboardFocused ? Art.warmInk.opacity(0.7) : Art.stroke, lineWidth: 1)
                 .allowsHitTesting(false)
         }
         .fixedSize()
@@ -71,12 +48,11 @@ struct GlassSegments<Value: Hashable>: View {
             if options.indices.contains(next) { selection = options[next].value }
             return .handled
         }
-        .animation(reduceMotion ? nil : .spring(duration: 0.32, bounce: 0.18), value: selection)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: selection)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
     }
 
-    @available(macOS 26, *)
     private func segment(at index: Int) -> some View {
         let option = options[index]
         let selected = selection == option.value
@@ -85,24 +61,17 @@ struct GlassSegments<Value: Hashable>: View {
             keyboardFocused = true
         } label: {
             Text(option.label)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(selected || hoveredIndex == index ? Art.ink : Art.muted)
+                .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                .foregroundStyle(selected ? Art.warmInk : Art.muted)
                 .lineLimit(1)
-                .frame(width: segmentWidth, height: segmentHeight)
-                .background {
-                    if !selected {
-                        Capsule()
-                            .fill(Art.ink.opacity(hoveredIndex == index ? 0.085 : 0))
-                            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: hoveredIndex == index)
-                    }
-                }
-                .contentShape(Capsule())
+                .padding(.horizontal, fixedWidth == nil ? 10 : 0)
+                .frame(width: fixedWidth, height: segmentHeight)
+                .frame(minWidth: fixedWidth == nil ? 56 : nil, minHeight: segmentHeight)
+                .background(selected ? Self.highlightColor : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
-        .onHover { over in
-            if over { hoveredIndex = index }
-            else if hoveredIndex == index { hoveredIndex = nil }
-        }
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

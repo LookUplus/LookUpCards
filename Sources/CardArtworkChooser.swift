@@ -66,9 +66,8 @@ struct CardArtworkChooser: View {
                 Image(systemName: "creditcard").font(.title2).foregroundStyle(Art.warmInk).accessibilityHidden(true)
                 Text("选择卡面").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Picker("卡面来源", selection: $section) {
-                    ForEach(Section.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 282)
+                GlassSegments("卡面来源", selection: $section,
+                              options: Section.allCases.map { ($0, $0.rawValue) }, width: nil)
             }.padding(20)
             Divider()
             if section == .gallery {
@@ -83,7 +82,7 @@ struct CardArtworkChooser: View {
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 if section == .gallery {
                     Button("应用卡面") { if let selected { select(selected.selection) } }
-                        .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(selected == nil)
+                        .buttonStyle(StudioActionButtonStyle(prominent: true)).keyboardShortcut(.defaultAction).disabled(selected == nil)
                 }
             }.padding(16)
         }.onChange(of: section) { _, _ in error = nil }

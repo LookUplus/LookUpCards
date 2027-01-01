@@ -124,11 +124,11 @@ struct AgentBatchEditor: View {
             if let plan {
                 Button("返回编辑") { self.plan = nil; error = nil }
                 Button("保存 \(plan.rows.count) 项") { save(plan) }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(StudioActionButtonStyle(prominent: true))
                     .disabled(plan.rows.isEmpty || library.busy)
             } else {
                 Button("预览变更", action: prepare)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(StudioActionButtonStyle(prominent: true))
                     .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }

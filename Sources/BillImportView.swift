@@ -193,7 +193,7 @@ struct BillImportView: View {
             Spacer()
             if undoAvailable {
                 Button("撤销上次导入", systemImage: "arrow.uturn.backward.circle") { confirmUndo = true }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(StudioActionButtonStyle())
                     .tint(Art.warmInk)
             }
         }
@@ -216,7 +216,7 @@ struct BillImportView: View {
                     Label("从邮件 App 读取新账单", systemImage: "tray.and.arrow.down.fill")
                         .font(.subheadline.weight(.semibold))
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(StudioActionButtonStyle(prominent: true))
                 .tint(Art.coral)
                 .disabled(scanning)
                 Menu("其他扫描方式") {
@@ -253,7 +253,7 @@ struct BillImportView: View {
                         NSWorkspace.shared.open(url)
                     }
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(StudioActionButtonStyle())
             }
         }
         .padding(14)
@@ -279,7 +279,7 @@ struct BillImportView: View {
                 Text(undoSummary.isEmpty ? "可还原本次导入新增的流水与手填校准" : undoSummary).font(.caption).foregroundStyle(Art.muted)
             }
             Spacer()
-            Button("撤销上次导入") { confirmUndo = true }.buttonStyle(.bordered)
+            Button("撤销上次导入") { confirmUndo = true }.buttonStyle(StudioActionButtonStyle())
         }
         .padding(14)
         .modifier(Panel())
@@ -290,9 +290,8 @@ struct BillImportView: View {
             HStack(spacing: 10) {
                 Text("导入范围（只导入范围内已勾选的行）").font(.headline)
                 Spacer()
-                Picker("导入范围", selection: $scope) {
-                    ForEach(Scope.allCases) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 260)
+                GlassSegments("导入范围", selection: $scope,
+                              options: Scope.allCases.map { ($0, $0.rawValue) }, width: nil)
             }
             .onChange(of: scope) { _, _ in recomputePlan() }
             HStack(spacing: 8) {
@@ -307,7 +306,7 @@ struct BillImportView: View {
                     ForEach(transactionMonthOptions) { Text($0.label).tag($0.id) }
                 }.labelsHidden().frame(width: 124).onChange(of: toMonthID) { _, _ in recomputePlan() }
                 Button("今年下半年（7–12 月）") { setSecondHalfRange() }
-                    .buttonStyle(.bordered).controlSize(.small)
+                    .buttonStyle(StudioActionButtonStyle()).controlSize(.small)
                 if !fromMonthID.isEmpty || !toMonthID.isEmpty {
                     Button("不限月份") {
                         fromMonthID = ""
@@ -335,7 +334,7 @@ struct BillImportView: View {
                     .frame(maxWidth: 200)
                     .help("仅筛选显示，不改变导入范围")
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(StudioActionButtonStyle())
             .controlSize(.small)
             Text("默认不勾选：同批已退款对冲、与 App 已有同日同额流水相似、未通过平账核对的账单、分期扣款、外币美元结算及已导入过的行。渠道认不准的标「渠道待核对」仍会按普通流水入账（计入不限渠道目标，不计入微信/支付宝专属目标）。")
                 .font(.caption2).foregroundStyle(Art.muted).fixedSize(horizontal: false, vertical: true)
@@ -626,7 +625,7 @@ struct BillImportView: View {
                 Button(checked ? "已核对（点此取消标记）" : "标记已核对（不再提示）") {
                     toggleCiticChecked(st)
                 }
-                .buttonStyle(.bordered).controlSize(.small)
+                .buttonStyle(StudioActionButtonStyle()).controlSize(.small)
             }
             ForEach(st.citicRows.indices, id: \.self) { i in
                 let r = st.citicRows[i]
@@ -682,7 +681,7 @@ struct BillImportView: View {
                     HStack {
                         Text(b.title).font(.caption).lineLimit(2)
                         Spacer()
-                        Button("配置自动进度") { openGoalEditor(for: b) }.buttonStyle(.bordered).controlSize(.small)
+                        Button("配置自动进度") { openGoalEditor(for: b) }.buttonStyle(StudioActionButtonStyle()).controlSize(.small)
                     }
                 }
             }
@@ -746,7 +745,7 @@ struct BillImportView: View {
                       systemImage: "checkmark.circle.fill")
                     .font(.subheadline.weight(.semibold))
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(StudioActionButtonStyle(prominent: true))
             .tint(Art.coral)
             .keyboardShortcut(.defaultAction)
             .disabled((plan?.selectedCount ?? 0) == 0 || scanning)

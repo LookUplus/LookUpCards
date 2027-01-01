@@ -207,7 +207,7 @@ struct SpendProgressEditor: View {
                 Button("保存\(goal.progress.inputName)") {
                     if let checkpoint { submit(checkpoint) }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(StudioActionButtonStyle(prominent: true))
                 .keyboardShortcut(.defaultAction)
                 .disabled(checkpoint == nil)
             }

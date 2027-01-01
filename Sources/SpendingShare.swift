@@ -331,7 +331,7 @@ struct SpendShareSheet: View {
                         guard let address else { return }
                         copied = false
                         session.start(address: address, report: report, entries: includeEntries)
-                    }.buttonStyle(.borderedProminent).disabled(address == nil || session.pending)
+                    }.buttonStyle(StudioActionButtonStyle(prominent: true)).disabled(address == nil || session.pending)
                 }
             }
             if let error = session.error { Text(error).font(.caption).foregroundStyle(.red) }

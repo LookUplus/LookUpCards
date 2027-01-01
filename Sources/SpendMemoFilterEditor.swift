@@ -63,7 +63,7 @@ struct SpendMemoFilterEditor: View {
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("保存", action: saveChanges)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(StudioActionButtonStyle(prominent: true))
                     .keyboardShortcut(.defaultAction)
                     .disabled(filters.contains { !$0.isValid })
             }

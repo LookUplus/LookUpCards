@@ -65,9 +65,8 @@ struct CardArtworkCropEditor: View {
                         .font(.callout).foregroundStyle(Art.muted)
                 }
                 Spacer()
-                Picker("卡面方向", selection: $orientation) {
-                    ForEach(CardArtworkOrientation.allCases) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 144)
+                GlassSegments("卡面方向", selection: $orientation,
+                              options: CardArtworkOrientation.allCases.map { ($0, $0.rawValue) }, width: nil)
             }.padding(20)
             Divider()
             preview.frame(height: 300).frame(maxWidth: .infinity).padding(14)
@@ -83,7 +82,7 @@ struct CardArtworkCropEditor: View {
                 Button("返回选图", action: onBack).keyboardShortcut(.cancelAction)
                 Spacer()
                 if let error { Text(error).font(.caption).foregroundStyle(Art.warmInk) }
-                Button("应用裁剪") { apply() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                Button("应用裁剪") { apply() }.buttonStyle(StudioActionButtonStyle(prominent: true)).keyboardShortcut(.defaultAction)
             }.padding(16)
         }
         .onChange(of: orientation) { _, _ in reset() }
